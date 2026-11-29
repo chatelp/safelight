@@ -35,7 +35,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__
+from . import __version__, history
+from .history import HistoryStore
 from .paths import hub_config_path
 from .policy import CommandPolicy, policy_for
 from .protocol import (
@@ -95,6 +96,8 @@ class Job:
     result: Any = None
     error: dict[str, Any] | None = None
     cancel_requested: bool = False
+    # How the user approved it, when it needed approval (kept in History).
+    approval: dict[str, Any] | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -181,6 +184,7 @@ class PendingConfirmation:
     summary: str | None = None
     reason: str = ""
     affected: int | None = None
+    title: str = ""  # the change in plain words, for History
     decision: str | None = None  # approved, declined, or withdrawn (asked in the client)
     decided: asyncio.Event = field(default_factory=asyncio.Event)
     # A relay waits for the app's answer (long polls of wait_approval). Only those are
@@ -229,6 +233,7 @@ class Hub:
         settings: Settings | None = None,
         settings_path: Path | None = None,
         review_path: Path | None = None,
+        history_path: Path | None = None,
         policies: dict[str, CommandPolicy] | None = None,
         connected_grace_s: float = CONNECTED_GRACE_S,
         delivery_timeout_s: float = DELIVERY_TIMEOUT_S,
@@ -261,6 +266,8 @@ class Hub:
         # Photos waiting for the user's eye, shown in the app (see `add_review`).
         self.review_path = review_path
         self.review: list[dict[str, Any]] = _load_review(review_path)
+        # What AI clients did, kept on disk 90 days (see history.py).
+        self.history = HistoryStore(history_path)
 
     # -- presence and status ------------------------------------------------------------
 
@@ -389,6 +396,17 @@ class Hub:
                     state=decision,
                 )
             if decision == "declined":
+                self.history.add(
+                    {
+                        "kind": history.DECLINED,
+                        "state": "declined",
+                        "client": pending.client,
+                        "command": pending.command,
+                        "title": pending.title,
+                        "photos": pending.affected,
+                        "approval": {"by": "app", "decision": "declined", "reason": pending.reason},
+                    }
+                )
                 for token, value in list(self._confirmations.items()):
                     if value is pending:
                         del self._confirmations[token]
@@ -437,19 +455,27 @@ class Hub:
         self._clients[client] = time.monotonic()
         refusal = self._refusal(command)
         if refusal is not None:
-            self._log_refusal(client, command, refusal)
+            self._log_refusal(client, command, refusal, params)
             return refusal
 
         policy = policy_for(command, self.policies, params)
+        approval = None
         if confirm is not None:
-            if not self._consume_confirmation(confirm, command, params):
+            pending = self._consume_confirmation(confirm, command, params)
+            if pending is None:
                 response = _failed(
                     ErrorCode.INVALID_CONFIRMATION,
                     "This confirmation is unknown, expired, already used, or was issued for "
                     "different parameters. Run the command again without it to get a new one.",
                 )
-                self._log_refusal(client, command, response)
+                self._log_refusal(client, command, response, params)
                 return response
+            approval = {
+                "by": "app" if pending.decision == "approved" else "client",
+                "decision": "approved",
+                "reason": pending.reason,
+                "affected": pending.affected,
+            }
         elif policy.mutating and (policy.destructive or policy.supports_dry_run):
             gate = await self._confirmation_gate(command, params, policy, client)
             if gate is not None:
@@ -459,6 +485,7 @@ class Hub:
         # kept out of the log and the menu bar's Working state, and dropped once answered.
         quiet = client == APP_CLIENT and not policy.mutating
         job = self.submit(command, params, client=client, internal=quiet)
+        job.approval = approval
         response = await self.wait(job, wait_s)
         if quiet and job.finished:
             self._jobs.pop(job.id, None)
@@ -520,6 +547,7 @@ class Hub:
             summary=summary,
             reason=reason,
             affected=affected,
+            title=history.describe(command, params),
         )
         self.activity.add(
             kind="confirmation_required",
@@ -544,13 +572,19 @@ class Hub:
             },
         }
 
-    def _consume_confirmation(self, token: str, command: str, params: dict[str, Any]) -> bool:
+    def _consume_confirmation(
+        self, token: str, command: str, params: dict[str, Any]
+    ) -> PendingConfirmation | None:
         pending = self._confirmations.pop(token, None)
         if pending is None or pending.expires_at < time.monotonic():
-            return False
-        return pending.command == command and pending.digest == _params_digest(command, params)
+            return None
+        if pending.command != command or pending.digest != _params_digest(command, params):
+            return None
+        return pending
 
-    def _log_refusal(self, client: str, command: str, response: dict[str, Any]) -> None:
+    def _log_refusal(
+        self, client: str, command: str, response: dict[str, Any], params: dict[str, Any]
+    ) -> None:
         self.activity.add(
             kind="job",
             client=client,
@@ -558,6 +592,18 @@ class Hub:
             state=response["state"],
             error=(response.get("error") or {}).get("code"),
         )
+        mutating = policy_for(command, self.policies, params).mutating
+        if client == APP_CLIENT and not mutating:
+            return  # the window's own reads, as when they run (see `run`)
+        entry, values = history.job_entry(
+            command,
+            params,
+            mutating=mutating,
+            client=client,
+            state=response["state"],
+            error=response.get("error"),
+        )
+        self.history.add(entry, values)
 
     # -- jobs -----------------------------------------------------------------------------
 
@@ -629,6 +675,12 @@ class Hub:
     ) -> None:
         if job.finished:
             return
+        # The values before and after an edit go to History, not to the AI client.
+        changes = None
+        if isinstance(result, dict) and "changes" in result:
+            result = dict(result)
+            changes = result.pop("changes")
+            changes = changes if isinstance(changes, list) else None
         job.state = state
         job.result = result
         job.error = error
@@ -647,6 +699,18 @@ class Hub:
                 duration_ms=duration,
                 error=(error or {}).get("code"),
             )
+            entry, values = history.job_entry(
+                job.command,
+                job.params,
+                mutating=policy_for(job.command, self.policies, job.params).mutating,
+                client=job.client,
+                state=state,
+                result=result,
+                error=error,
+                approval=job.approval,
+                changes=changes,
+            )
+            self.history.add(entry, values)
 
     # -- plugin side ----------------------------------------------------------------------
 
@@ -793,6 +857,17 @@ class Hub:
                 affected=count,
                 detail=f"{count} validated photo{'s' if count > 1 else ''} lost Safelight's color",
             )
+            self.history.add(
+                {
+                    "kind": history.SAFELIGHT,
+                    "state": JobState.SUCCEEDED,
+                    "client": HUB_CLIENT,
+                    "command": "safelight.tidy",
+                    "title": history.describe("safelight.tidy", {}),
+                    "photos": count,
+                },
+                {"params": {}, "photos": [u for u in changed if isinstance(u, str)], "changes": []},
+            )
         if result.get("validated"):
             self.review_done(list(result["validated"]))
 
@@ -932,6 +1007,26 @@ def build_app(
     async def list_jobs(_: Request) -> Response:
         return JSONResponse({"jobs": hub.recent_jobs()})
 
+    async def history_page(request: Request) -> Response:
+        query = request.query_params
+        try:
+            limit = max(1, min(int(query.get("limit", history.PAGE_SIZE)), 500))
+        except ValueError:
+            limit = history.PAGE_SIZE
+        page = hub.history.page(
+            show=query.get("show", "changes"),
+            client=query.get("client") or None,
+            before=query.get("before") or None,
+            limit=limit,
+        )
+        return JSONResponse(page)
+
+    async def history_entry(request: Request) -> Response:
+        entry = hub.history.entry(request.path_params["entry_id"])
+        if entry is None:
+            return JSONResponse(_failed(ErrorCode.BAD_REQUEST, "No such entry in History."), 404)
+        return JSONResponse(entry)
+
     async def activity(request: Request) -> Response:
         after = int(_to_float(request.query_params.get("after")) or 0)
         return JSONResponse(hub.activity.since(after))
@@ -973,6 +1068,8 @@ def build_app(
             Route("/v1/jobs/{job_id}", guard(get_job), methods=["GET"]),
             Route("/v1/jobs/{job_id}/cancel", guard(cancel_job), methods=["POST"]),
             Route("/v1/activity", guard(activity), methods=["GET"]),
+            Route("/v1/history", guard(history_page), methods=["GET"]),
+            Route("/v1/history/{entry_id}", guard(history_entry), methods=["GET"]),
             Route("/v1/settings", guard(settings), methods=["GET", "PUT"]),
             Route("/v1/approvals/{approval_id}", guard(approval), methods=["GET", "POST"]),
             Route("/v1/review", guard(review), methods=["GET", "POST"]),
@@ -1032,7 +1129,9 @@ class HubServer:
         self.requested_port = port
         self.token = secrets.token_urlsafe(32)
         self.hub = hub or Hub(
-            settings_path=home / "settings.json", review_path=home / "review.json"
+            settings_path=home / "settings.json",
+            review_path=home / "review.json",
+            history_path=home / "history",
         )
         self.hub.host = host
         # The app passes its own process id: if the app goes away without stopping the

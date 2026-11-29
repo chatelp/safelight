@@ -170,7 +170,18 @@ local function withoutValidated(command, params)
     return narrowed, validated, missing
 end
 
-local function runGuarded(handler, command, params, job)
+-- Commands that change edits through the Develop module, whose settings reach the catalog
+-- a moment after the command returns.
+local THROUGH_DEVELOP = {
+    ["develop.auto_tone"] = true,
+    ["develop.reset"] = true,
+    ["masks.adjust"] = true,
+    ["masks.create"] = true,
+    ["masks.invert"] = true,
+    ["masks.delete"] = true,
+}
+
+local function runEdit(handler, command, params, job)
     local narrowed, validated, missing = withoutValidated(command, params)
     if not narrowed then
         return handler(params, job)
@@ -199,6 +210,39 @@ local function runGuarded(handler, command, params, job)
             for _, failure in ipairs(failures) do
                 result.failures[#result.failures + 1] = failure
             end
+        end
+    end
+    return result
+end
+
+-- Runs a command; for an edit, also reads the settings it changed, before and after, for
+-- Safelight's History (`result.changes`). Validated photos are left out (runEdit).
+local function runGuarded(handler, command, params, job)
+    if not EDITING[command] or params.dry_run then
+        return runEdit(handler, command, params, job)
+    end
+    local before
+    local okBefore, photos = LrTasks.pcall(Photos.resolve, params, { allowEmpty = true })
+    if okBefore then
+        local kept = {}
+        for _, photo in ipairs(photos) do
+            if not Photos.isValidated(photo) then
+                kept[#kept + 1] = photo
+            end
+        end
+        before = Develop.settingsBefore(kept)
+    end
+    local result = runEdit(handler, command, params, job)
+    if before and type(result) == "table" and not Result.isCancelled(result) then
+        if THROUGH_DEVELOP[command] then
+            LrTasks.sleep(0.5)
+        end
+        local okChanges, changes = LrTasks.pcall(Develop.changes, before)
+        -- Never let History break the answer: values JSON cannot carry are dropped.
+        if okChanges and LrTasks.pcall(JSON.encode, changes) then
+            result.changes = changes
+        else
+            Logger.error("History values of " .. command .. ": " .. tostring(changes))
         end
     end
     return result

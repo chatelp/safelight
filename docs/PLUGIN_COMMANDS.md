@@ -33,6 +33,13 @@ development you can run any of them with `uv run safelight call <command> '<json
   `validated` and in `failures` with an error starting `VALIDATED`. The router does it
   for every such command (`EDITING` in `CommandRouter.lua`, `EDITING_COMMANDS` in
   `policy.py`).
+- **Values before and after, for History.** For those commands the router reads each
+  photo's Develop settings before and after (at most 1,000 photos), and `metadata.set`
+  reads the fields it sets; the answer then carries `changes`: `[{uuid, file_name,
+  before: {key: value}, after: {key: value}}]`, only for photos and keys that changed.
+  The hub keeps them in History and takes them out of the answer, so AI clients never
+  see them. Values JSON cannot carry are left out; if `changes` cannot be encoded at
+  all, the answer comes without it.
 
 Policy column: R read-only · M changes the catalog (dry run, confirmation past the
 threshold) · S changes the catalog without a dry run · D destructive (always confirmed).

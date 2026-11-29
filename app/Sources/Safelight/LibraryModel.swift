@@ -9,14 +9,29 @@ import SafelightCore
 @MainActor
 @Observable
 final class LibraryModel {
-    var state: PhotoState? = .toCheck {
+    /// A page of the sidebar: one of the lists of photos, or History.
+    enum Page: Hashable {
+        case photos(PhotoState)
+        case history
+    }
+
+    var page: Page = .photos(.toCheck) {
         didSet {
-            guard state != oldValue else { return }
+            guard page != oldValue else { return }
             selection = []
             anchor = nil
+            search = ""
             Task { await refresh() }
         }
     }
+
+    /// The list of photos shown, nil on History.
+    var state: PhotoState? {
+        if case let .photos(state) = page { return state }
+        return nil
+    }
+
+    let history: HistoryModel
     var search = ""
     private(set) var lists: [PhotoState: PhotoPage]
     private(set) var counts: [PhotoState: Int] = [:]
@@ -57,6 +72,7 @@ final class LibraryModel {
     init(app: AppModel, sample: Bool = false) {
         self.app = app
         self.sample = sample
+        history = HistoryModel(sample: sample, connected: { app.status?.plugin.connected == true })
         lists = sample ? [:] : PreviewStore().loadLists()
         if sample { fillSample() }
         for (state, page) in lists { counts[state] = page.total }
@@ -125,6 +141,9 @@ final class LibraryModel {
     // MARK: Refreshing
 
     func refresh() async {
+        if page == .history {
+            await history.refresh()  // from the hub: also while Lightroom is closed
+        }
         guard !sample, connected else {
             loadPreviews(for: photos.map(\.uuid))
             return
@@ -412,7 +431,7 @@ final class LibraryModel {
         anchor = "sample-0"
     }
 
-    private static func samplePreview(_ index: Int) -> NSImage {
+    static func samplePreview(_ index: Int) -> NSImage {
         let palettes: [(NSColor, NSColor)] = [
             (.init(red: 0.49, green: 0.58, blue: 0.70, alpha: 1), .init(red: 0.73, green: 0.64, blue: 0.50, alpha: 1)),
             (.init(red: 0.18, green: 0.23, blue: 0.32, alpha: 1), .init(red: 0.79, green: 0.76, blue: 0.70, alpha: 1)),

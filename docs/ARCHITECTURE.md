@@ -137,6 +137,8 @@ through the hub, and the app answers by approval id, never with the token.
 | `GET /v1/activity?after=` | app | activity events after a sequence number |
 | `GET`/`PUT /v1/settings` | app, CLI, relays | the user's settings (see Hub) |
 | `GET`/`POST /v1/review` | relays, app | photos to check: list, add (`add`), mark done (`done`) |
+| `GET /v1/history?show=&client=&before=` | app | History, newest first (`show`: `changes`, `all`, `failed`; `before`: the last id of the previous page) |
+| `GET /v1/history/{id}` | app | one History entry with its photos and values, grouped |
 | `GET /v1/approvals/{id}?wait_s=`, `POST /v1/approvals/{id}` | relays, app | wait for the user's answer; answer (`approved`, `declined`, or `withdrawn` by the relay) |
 | `POST /v1/plugin/poll` | plugin | long-poll for jobs |
 | `POST /v1/plugin/progress` | plugin | report progress, learn about cancellation |
@@ -216,7 +218,13 @@ progress. It talks to the hub's status API:
   photos. It shows Lightroom's previews (`photos.preview`, kept on disk), the hub's
   reason for each photo, and lets the user validate photos (`metadata.set`; the hub
   then runs its upkeep at once, which takes Safelight's color off) and show them in
-  Lightroom (`photos.show`, refused while a command works in the Develop module).
+  Lightroom (`photos.show`, refused while a command works in the Develop module);
+- History, in the main window: every command an AI client or the user ran, every
+  change the user declined and every change Safelight made on its own, grouped by
+  day, with the photos, the approval and, for edits and metadata, the exact values
+  before and after (`changes` from the plugin). The hub keeps it in `history/`, one
+  file per day for the list and one for the values, and deletes days older than 90
+  (`src/safelight/history.py`). The window's own reads stay out of it.
 
 The app polls `GET /v1/status` and `GET /v1/activity` every 1.5 s and changes settings
 with `PUT /v1/settings`; the main window reads its lists every 5 s while it is open,

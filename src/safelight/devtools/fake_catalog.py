@@ -8,6 +8,7 @@ tested, and clients developed, without Lightroom.
 from __future__ import annotations
 
 import base64
+import copy
 import io
 import json
 from functools import cache
@@ -242,14 +243,44 @@ class FakeCatalog:
         geometry = params["fields"].get("geometry_by", "none")
         if geometry not in ("safelight", "user", "by_hand", "none"):
             raise CommandError("COMMAND_FAILED", "Invalid value for 'geometry_by'")
+        changes = []
         for photo in photos:
+            before = {name: self._field(photo, name) for name in params["fields"]}
             for name, value in params["fields"].items():
                 if (name in ("geometry_by", "label", "safelight_label") and value == "none") or (
                     name == "reject_reason" and not value
                 ):
                     value = None
                 photo[name] = value
-        return {"requested": len(photos), "updated": len(photos), "failures": []}
+            after = {name: self._field(photo, name) for name in params["fields"]}
+            changed = [name for name in before if before[name] != after[name]]
+            if changed:
+                changes.append(
+                    {
+                        "uuid": photo["uuid"],
+                        "file_name": photo["file_name"],
+                        "before": {name: before[name] for name in changed},
+                        "after": {name: after[name] for name in changed},
+                    }
+                )
+        return {
+            "requested": len(photos),
+            "updated": len(photos),
+            "failures": [],
+            "changes": changes,
+        }
+
+    @staticmethod
+    def _field(photo: dict[str, Any], name: str) -> Any:
+        """A field as metadata.set takes it (as the plugin reads it back for History)."""
+        value = photo.get(name)
+        if name in ("label", "geometry_by", "safelight_label"):
+            return value or "none"
+        if name in ("title", "caption", "reject_reason"):
+            return value or ""
+        if name == "validated":
+            return value is True
+        return value
 
     async def keywords_add(self, params: dict[str, Any], _: Progress) -> Any:
         photos = self._resolve(params)
@@ -538,10 +569,51 @@ class FakeCatalog:
     def handlers(self) -> dict[str, Handler]:
         return {
             name: self._checked(
-                name, self._without_validated(handler) if name in EDITING_COMMANDS else handler
+                name,
+                self._without_validated(self._recorded(handler))
+                if name in EDITING_COMMANDS
+                else handler,
             )
             for name, handler in self._handlers().items()
         }
+
+    def _edit_state(self, photo: dict[str, Any]) -> dict[str, Any]:
+        """A photo's settings as the plugin reads them (masks are one of them)."""
+        state = copy.deepcopy(photo["settings"])
+        state["MaskGroupBasedCorrections"] = copy.deepcopy(photo["masks"])
+        return state
+
+    def _recorded(self, handler: Handler) -> Handler:
+        """Like the plugin's router: the settings that changed, before and after, for
+        Safelight's History (the hub keeps them and does not pass them on)."""
+
+        async def recorded(params: dict[str, Any], progress: Progress) -> Any:
+            if params.get("dry_run"):
+                return await handler(params, progress)
+            try:
+                photos = self._resolve(params)
+            except CommandError:
+                return await handler(params, progress)  # the handler refuses it
+            before = {p["uuid"]: self._edit_state(p) for p in photos}
+            result = await handler(params, progress)
+            changes = []
+            for photo in photos:
+                old, new = before[photo["uuid"]], self._edit_state(photo)
+                keys = [k for k in sorted(set(old) | set(new)) if old.get(k) != new.get(k)]
+                if keys:
+                    changes.append(
+                        {
+                            "uuid": photo["uuid"],
+                            "file_name": photo["file_name"],
+                            "before": {k: old[k] for k in keys if k in old},
+                            "after": {k: new[k] for k in keys if k in new},
+                        }
+                    )
+            if isinstance(result, dict):
+                result["changes"] = changes
+            return result
+
+        return recorded
 
     @staticmethod
     def _checked(name: str, handler: Handler) -> Handler:
