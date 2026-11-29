@@ -184,3 +184,81 @@ async def test_changes_are_kept_with_their_values_and_not_passed_on(safelight_ho
         assert hub_history[0]["title"] == "Reset Develop settings"
         assert hub_history[1]["approval"]["by"] == "client"
         assert hub_history[1]["approval"]["affected"] == len(everything)
+
+
+def test_odd_answers_never_break_history():
+    entry, values = history.job_entry(
+        "safelight.collections",
+        {"uuids": 3},
+        mutating=True,
+        client="cli",
+        state="succeeded",
+        result={"changed": True, "validated": "x"},
+        values={"changes": "nope", "changes_limited": 5},
+    )
+    assert values["photos"] == [] and values["changes"] == []
+    assert entry["values_missing"] == 5
+    huge = {"uuid": "A", "before": {"RetouchInfo": list(range(100_000))}, "after": {}}
+    _, values = history.job_entry(
+        "develop.reset",
+        {},
+        mutating=True,
+        client="cli",
+        state="succeeded",
+        values={"changes": [huge]},
+    )
+    assert values["changes"][0]["before"]["RetouchInfo"] == history.TOO_LARGE
+
+
+def test_a_page_follows_an_entry_no_longer_listed(tmp_path):
+    store = HistoryStore(tmp_path)
+    ids = [store.add(_change(f"Change {i}"))["id"] for i in range(4)]
+    assert ids == sorted(ids)
+    gone = ids[2]
+    store._entries = [e for e in store._entries if e["id"] != gone]
+    assert [e["title"] for e in store.page(before=gone)["entries"]] == ["Change 1", "Change 0"]
+
+
+async def test_values_of_a_command_that_failed_part_way_are_kept():
+    from safelight.hub import Hub
+
+    hub = Hub()
+    await hub.poll({}, wait_s=0)
+    job = hub.submit("develop.reset", {"uuids": ["A", "B"]}, client="cursor")
+    changes = [{"uuid": "A", "before": {"Exposure2012": 0.5}, "after": {"Exposure2012": 0}}]
+    hub.deliver_result(
+        {
+            "id": job.id,
+            "success": False,
+            "error": {"code": "CANCELLED", "message": "Stopped after 1 of 2 photos"},
+            "history": {"changes": changes},
+        }
+    )
+    entry = hub.history.page(show="failed")["entries"][0]
+    assert entry["state"] == "cancelled" and entry["has_values"]
+    assert hub.history.entry(entry["id"])["groups"][0]["photos"] == ["A"]
+
+
+async def test_approved_in_safelight_and_refusals(safelight_home):
+    async with lightroom(safelight_home, threshold=1, read_only=False) as (catalog, client):
+        ids = list(catalog.photos)[:3]
+        asked = await client.run(
+            "develop.apply", {"uuids": ids, "settings": {"Contrast": 10}}, client="cursor"
+        )
+        await client.decide(asked["confirmation"]["approval_id"], "approved")
+        await client.run(
+            "develop.apply",
+            {"uuids": ids, "settings": {"Contrast": 10}},
+            client="cursor",
+            confirm=asked["confirmation"]["token"],
+        )
+        await client.settings({"read_only": True})
+        await client.run(
+            "metadata.set", {"uuids": ids[:1], "fields": {"rating": 2}}, client="cursor"
+        )
+        await client.run("safelight.photos", {"state": "to_check"}, client=APP)
+        page = await client._call_hub("GET", "/v1/history?show=all", None, 5, None)
+        titles = [(e["title"], e["state"]) for e in page["entries"]]
+        assert titles == [("Set the rating to 2", "failed"), ("Set Contrast", "succeeded")]
+        assert page["entries"][1]["approval"]["by"] == "app"
+        assert page["entries"][0]["error"]["code"] == "READ_ONLY_MODE"

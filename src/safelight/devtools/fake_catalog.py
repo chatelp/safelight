@@ -276,7 +276,11 @@ class FakeCatalog:
         value = photo.get(name)
         if name in ("label", "geometry_by", "safelight_label"):
             return value or "none"
-        if name in ("title", "caption", "reject_reason"):
+        if name in ("rating", "pick"):
+            return value or 0
+        if name in ("gps", "gps_altitude"):
+            return value if value is not None else (False if name == "gps" else None)
+        if name not in ("validated",):
             return value or ""
         if name == "validated":
             return value is True

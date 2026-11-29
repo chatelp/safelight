@@ -398,9 +398,18 @@ end
 -- The router reads them around every command that changes edits; the hub keeps them on
 -- disk and does not pass them on to the AI client.
 local HISTORY_PHOTOS = 1000
+-- A setting bigger than this many values (a mask painted with many strokes) is not kept:
+-- Lightroom's own History still has it.
+local MAX_NODES = 20000
+local TOO_LARGE = "(not kept: too large)"
 
--- A value JSON can carry: string keys, finite numbers, no functions.
-local function plain(value, depth)
+-- A value JSON can carry: string keys, finite numbers, no functions, arrays without
+-- holes. `budget.left` counts down the values copied.
+local function plain(value, depth, budget)
+    budget.left = budget.left - 1
+    if budget.left < 0 then
+        return nil
+    end
     local kind = type(value)
     if kind == "number" then
         if value ~= value or value == math.huge or value == -math.huge then
@@ -424,12 +433,26 @@ local function plain(value, depth)
     local out = {}
     if isArray and count == #value then
         for index = 1, count do
-            out[index] = plain(value[index], depth + 1)
+            local child = plain(value[index], depth + 1, budget)
+            if child == nil then
+                child = false -- keeps the array an array
+            end
+            out[index] = child
         end
     else
         for key, child in pairs(value) do
-            out[tostring(key)] = plain(child, depth + 1)
+            out[tostring(key)] = plain(child, depth + 1, budget)
         end
+    end
+    return out
+end
+
+-- A setting's value for History, or a note when it is too large to keep.
+local function kept(value)
+    local budget = { left = MAX_NODES }
+    local out = plain(value, 0, budget)
+    if budget.left < 0 then
+        return TOO_LARGE
     end
     return out
 end
@@ -461,16 +484,19 @@ local function settingsOf(photo)
     return ok and type(settings) == "table" and settings or nil
 end
 
--- The photos' settings now (at most 1000 photos), to compare after the edit.
-function Develop.settingsBefore(photos)
+-- The photos' settings now, to compare after the edit: at most 1,000 photos. Also
+-- returns how many photos are left out past that (nil when none).
+function Develop.settingsBefore(photos, job)
     local out = {}
-    for index, photo in ipairs(photos) do
-        if index > HISTORY_PHOTOS then
-            break
+    local count = math.min(#photos, HISTORY_PHOTOS)
+    for index = 1, count do
+        if job and index % 100 == 1 and count > 100 then
+            job.progress(index - 1, count, "Reading the settings before the change")
         end
-        out[#out + 1] = { photo = photo, settings = settingsOf(photo) }
+        out[#out + 1] = { photo = photos[index], settings = settingsOf(photos[index]) }
     end
-    return out
+    local limited = #photos > count and (#photos - count) or nil
+    return out, limited
 end
 
 -- { {uuid, file_name, before = {key = value}, after = {key = value}} } for the photos
@@ -483,12 +509,12 @@ function Develop.changes(before)
             local old, new, changed = {}, {}, false
             for key, value in pairs(item.settings) do
                 if not same(value, now[key]) then
-                    old[key], new[key], changed = plain(value, 0), plain(now[key], 0), true
+                    old[key], new[key], changed = kept(value), kept(now[key]), true
                 end
             end
             for key, value in pairs(now) do
                 if item.settings[key] == nil then
-                    new[key], changed = plain(value, 0), true
+                    new[key], changed = kept(value), true
                 end
             end
             if changed then

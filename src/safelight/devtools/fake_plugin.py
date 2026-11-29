@@ -140,7 +140,12 @@ class FakePlugin:
             )
         else:
             try:
-                message.update(success=True, result=await handler(command["params"], progress))
+                result = await handler(command["params"], progress)
+                # Like the plugin's router: the values before and after an edit go beside
+                # the result, for the hub's History.
+                if isinstance(result, dict) and "changes" in result:
+                    message["history"] = {"changes": result.pop("changes")}
+                message.update(success=True, result=result)
             except Cancelled as exc:
                 message.update(
                     success=False, error={"code": ErrorCode.CANCELLED, "message": str(exc)}

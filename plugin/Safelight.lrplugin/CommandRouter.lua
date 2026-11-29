@@ -215,13 +215,17 @@ local function runEdit(handler, command, params, job)
     return result
 end
 
--- Runs a command; for an edit, also reads the settings it changed, before and after, for
--- Safelight's History (`result.changes`). Validated photos are left out (runEdit).
+-- Runs a command. Returns its result, then, for an edit, the settings it changed on each
+-- photo, before and after, for Safelight's History, and the number of photos whose
+-- values were not kept (past the limit). The values are read also when the command
+-- stopped or failed part way, since some photos may have changed: an error is then
+-- returned as `nil, changes, limited, error` instead of being raised. Validated photos
+-- are left out (runEdit).
 local function runGuarded(handler, command, params, job)
     if not EDITING[command] or params.dry_run then
         return runEdit(handler, command, params, job)
     end
-    local before
+    local before, limited
     local okBefore, photos = LrTasks.pcall(Photos.resolve, params, { allowEmpty = true })
     if okBefore then
         local kept = {}
@@ -230,22 +234,25 @@ local function runGuarded(handler, command, params, job)
                 kept[#kept + 1] = photo
             end
         end
-        before = Develop.settingsBefore(kept)
+        before, limited = Develop.settingsBefore(kept, job)
     end
-    local result = runEdit(handler, command, params, job)
-    if before and type(result) == "table" and not Result.isCancelled(result) then
+    local okRun, result = LrTasks.pcall(runEdit, handler, command, params, job)
+    local changes
+    if before then
         if THROUGH_DEVELOP[command] then
             LrTasks.sleep(0.5)
         end
-        local okChanges, changes = LrTasks.pcall(Develop.changes, before)
-        -- Never let History break the answer: values JSON cannot carry are dropped.
-        if okChanges and LrTasks.pcall(JSON.encode, changes) then
-            result.changes = changes
+        local okChanges, found = LrTasks.pcall(Develop.changes, before)
+        if okChanges then
+            changes = found
         else
-            Logger.error("History values of " .. command .. ": " .. tostring(changes))
+            Logger.error("History values of " .. command .. ": " .. tostring(found))
         end
     end
-    return result
+    if not okRun then
+        return nil, changes, limited, result
+    end
+    return result, changes, limited
 end
 
 -- The parameters each command accepts, from commands.json (shared with the fake catalog).
@@ -347,13 +354,28 @@ function CommandRouter.dispatch(request, job)
         }
     end
 
-    local ok, result = LrTasks.pcall(runGuarded, handler, command, params, job)
+    local ok, result, changes, limited, failure = LrTasks.pcall(runGuarded, handler, command, params, job)
     if not ok then
-        Logger.error("Command failed: " .. command .. " -> " .. tostring(result))
+        failure = result
+    end
+    -- A handler that reads its own values (metadata.set) gives them with its result, also
+    -- when it stopped part way.
+    if changes == nil and type(result) == "table" and type(result.changes) == "table" then
+        changes = result.changes
+    end
+    if type(result) == "table" then
+        result.changes = nil
+    end
+    -- The values before and after go to the hub, which keeps them in History.
+    local history = changes and { changes = changes, changes_limited = limited } or nil
+
+    if failure ~= nil then
+        Logger.error("Command failed: " .. command .. " -> " .. tostring(failure))
         return {
             id = requestId,
             success = false,
-            error = { code = "COMMAND_FAILED", message = Result.plainMessage(result) },
+            error = { code = "COMMAND_FAILED", message = Result.plainMessage(failure) },
+            history = history,
         }
     end
 
@@ -362,6 +384,7 @@ function CommandRouter.dispatch(request, job)
             id = requestId,
             success = false,
             error = { code = "CANCELLED", message = tostring(result.message) },
+            history = history,
         }
     end
 
@@ -369,6 +392,7 @@ function CommandRouter.dispatch(request, job)
         id = requestId,
         success = true,
         result = result,
+        history = history,
     }
 end
 

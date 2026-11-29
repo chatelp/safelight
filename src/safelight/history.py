@@ -1,7 +1,7 @@
 """Safelight's History: what AI clients did in the catalog, kept on disk for 90 days.
 
 One entry per command an AI client (or the user, through the app) ran, per change the
-user declined, and per change Safelight made on its own. Changes keep the photos and,
+user declined in Safelight, and per change Safelight made on its own. Changes keep the photos and,
 for edits and metadata, the exact values before and after (the plugin reads them around
 the change), so a change can be looked at later and put back.
 
@@ -16,7 +16,6 @@ import contextlib
 import json
 import logging
 import re
-import secrets
 from datetime import date, datetime, timedelta
 from functools import cache
 from importlib import resources
@@ -34,7 +33,8 @@ PAGE_SIZE = 100
 # Entries listed (the newest); past this, the oldest reads leave the list first.
 MAX_ENTRIES = 100_000
 SHOW = ("changes", "all", "failed")
-# Kinds of entries: a change to the catalog, a read, a change the user declined, and a
+# Kinds of entries: a change to the catalog, a read, a change the user declined in
+# Safelight (a refusal in the AI client is not seen by the hub), and a
 # change Safelight made on its own (its upkeep).
 CHANGE, READ, DECLINED, SAFELIGHT = "change", "read", "declined", "safelight"
 MINUS = "\u2212"  # as Lightroom writes negative values
@@ -54,6 +54,7 @@ class HistoryStore:
         self._entries: list[dict[str, Any]] = []  # oldest first
         self._values: dict[str, dict[str, Any]] = {}  # in memory only (no folder)
         self._pruned: date | None = None
+        self._seq = 0
         if folder is not None:
             self.prune()
             self._entries = self._load()
@@ -64,12 +65,16 @@ class HistoryStore:
     def add(self, entry: dict[str, Any], values: dict[str, Any] | None = None) -> dict[str, Any]:
         now = _now()
         day = now.date().isoformat()
+        # Ids sort in the order entries were added (the day, then milliseconds and a
+        # counter), so a page can follow one that is no longer in the list.
+        self._seq = (self._seq + 1) % 0x1000
+        millis = int(now.timestamp() * 1000) % 0x10000000000
         entry = {
-            "id": f"{day}-{secrets.token_hex(5)}",
+            "id": f"{day}-{millis:010x}{self._seq:03x}",
             "time": now.isoformat("T", "seconds"),
             **entry,
         }
-        entry["has_values"] = bool(values)
+        entry["has_values"] = bool(values and (values.get("changes") or values.get("photos")))
         self._entries.append(entry)
         self._trim()
         if values:
@@ -152,10 +157,8 @@ class HistoryStore:
             show = "changes"
         clients = sorted({e.get("client") for e in self._entries if e.get("client")})
         shown = []
-        started = before is None
         for entry in reversed(self._entries):
-            if not started:
-                started = entry["id"] == before
+            if before is not None and entry["id"] >= before:
                 continue
             if client and entry.get("client") != client:
                 continue
@@ -215,10 +218,14 @@ def job_entry(
     result: Any = None,
     error: dict[str, Any] | None = None,
     approval: dict[str, Any] | None = None,
-    changes: list[dict[str, Any]] | None = None,
+    values: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """The History entry of a finished command, and its values (None for a read)."""
+    """The History entry of a finished command, and its values (None for a read).
+    `values`: what the plugin read around an edit, `{changes, changes_limited}`."""
     result = result if isinstance(result, dict) else {}
+    params = params if isinstance(params, dict) else {}
+    values = values if isinstance(values, dict) else {}
+    changes = [c for c in values.get("changes") or [] if isinstance(c, dict)]
     entry: dict[str, Any] = {
         "kind": CHANGE if mutating else READ,
         "state": state,
@@ -239,9 +246,12 @@ def job_entry(
             entry["outcome"] = notes
     if not mutating:
         return entry, None
+    limited = values.get("changes_limited")
+    if isinstance(limited, int) and not isinstance(limited, bool) and limited > 0:
+        entry["values_missing"] = limited  # photos past the plugin's limit
     ids = photo_ids(params, result, changes)
-    values = {"params": _small(params), "photos": ids[:MAX_PHOTOS], "changes": changes or []}
-    return entry, values
+    kept = {"params": _small(params), "photos": ids[:MAX_PHOTOS], "changes": _capped(changes)}
+    return entry, kept
 
 
 def photo_count(params: dict[str, Any], result: dict[str, Any]) -> int | None:
@@ -257,18 +267,41 @@ def photo_count(params: dict[str, Any], result: dict[str, Any]) -> int | None:
 def photo_ids(
     params: dict[str, Any], result: dict[str, Any], changes: list[dict[str, Any]] | None
 ) -> list[str]:
-    ids: list[str] = []
-    for change in changes or []:
-        if isinstance(change, dict) and isinstance(change.get("uuid"), str):
-            ids.append(change["uuid"])
-    for uuid in params.get("uuids") or []:
-        if isinstance(uuid, str):
-            ids.append(uuid)
+    def strings(value: Any) -> list[str]:
+        return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+    ids = [
+        c["uuid"] for c in changes or [] if isinstance(c, dict) and isinstance(c.get("uuid"), str)
+    ]
+    ids += strings(params.get("uuids"))
     for key in ("changed", "validated"):
-        for uuid in result.get(key) or []:
-            if isinstance(uuid, str):
-                ids.append(uuid)
+        ids += strings(result.get(key))
     return list(dict.fromkeys(ids))
+
+
+TOO_LARGE = "(not kept: too large)"
+MAX_VALUE_CHARS = 200_000
+
+
+def _capped(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The values, with any single one too large to keep replaced by a note."""
+    out = []
+    for change in changes:
+        kept = dict(change)
+        for side in ("before", "after"):
+            values = change.get(side)
+            if not isinstance(values, dict):
+                kept[side] = {}
+                continue
+            kept[side] = {
+                key: value
+                if not isinstance(value, dict | list)
+                or len(json.dumps(value, default=str)) <= MAX_VALUE_CHARS
+                else TOO_LARGE
+                for key, value in values.items()
+            }
+        out.append(kept)
+    return out
 
 
 def outcome(result: dict[str, Any]) -> dict[str, int] | None:
@@ -481,12 +514,14 @@ def value_text(key: str, value: Any) -> str:
     if isinstance(value, int | float):
         low, high = (_ranges().get(key) or [0, 100])[:2]
         span = high - low
-        if span <= 1:
+        if float(value).is_integer():
+            decimals = 2 if 1 < span <= 10 else 0  # "0.00" for Exposure, "1" for a switch
+        elif span <= 1:
             decimals = 3  # crop edges
         elif span <= 10:
             decimals = 2  # exposure
         else:
-            decimals = 0 if float(value).is_integer() else 1
+            decimals = 1
         text = f"{abs(value):.{decimals}f}"
         if value < 0:
             return MINUS + text

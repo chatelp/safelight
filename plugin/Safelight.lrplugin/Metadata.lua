@@ -124,7 +124,6 @@ function Metadata.set(params, job)
     if params.dry_run then
         return Batch.plan(photos, "Change metadata of " .. #photos .. " photos", missing)
     end
-    local history = {}
     local function read(photo)
         local values = {}
         for _, change in ipairs(changes) do
@@ -139,8 +138,13 @@ function Metadata.set(params, job)
         end
         return a == b
     end
+    -- The values before are read in the write gate, just before the change; the values
+    -- after once the gate is closed, when Lightroom shows them (for Safelight's History).
+    local before = {}
     local result = Batch.write("Safelight: Metadata", photos, job, function(photo)
-        local before = read(photo)
+        if #before < 5000 then
+            before[#before + 1] = { photo = photo, values = read(photo) }
+        end
         for _, change in ipairs(changes) do
             if change.plugin then
                 photo:setPropertyForPlugin(_PLUGIN, change.plugin, change.value)
@@ -148,23 +152,31 @@ function Metadata.set(params, job)
                 photo:setRawMetadata(change.key, change.value)
             end
         end
-        local after = read(photo)
+    end)
+    local history = {}
+    for _, item in ipairs(before) do
+        local after = read(item.photo)
         local old, new, changed = {}, {}, false
-        for name, was in pairs(before) do
+        for name, was in pairs(item.values) do
             local now = after[name]
             if was.ok and now.ok and not same(was.value, now.value) then
                 old[name], new[name], changed = was.value, now.value, true
             end
         end
-        if changed and #history < 5000 then
-            history[#history + 1] = { uuid = Photos.uuid(photo),
-                file_name = photo:getFormattedMetadata("fileName"), before = old, after = new }
+        if changed then
+            local okName, fileName = LrTasks.pcall(function()
+                return item.photo:getFormattedMetadata("fileName")
+            end)
+            history[#history + 1] = { uuid = Photos.uuid(item.photo),
+                file_name = okName and fileName or nil, before = old, after = new }
         end
-    end)
+    end
     result.missing = missing
     result.changes = history
     if result.cancelled then
-        return Result.stoppedBatch(result)
+        local stopped = Result.stoppedBatch(result)
+        stopped.changes = history -- the photos changed before it stopped
+        return stopped
     end
     return result
 end

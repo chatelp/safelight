@@ -57,6 +57,8 @@ public struct HistoryEntry: Decodable, Sendable, Equatable, Identifiable {
     public var approval: Approval?
     public var outcome: Outcome?
     public var hasValues: Bool?
+    /// Photos whose values were not kept (past the plugin's limit of 1,000 photos).
+    public var valuesMissing: Int?
 
     public var date: Date? { Self.parse(time) }
 
@@ -226,6 +228,9 @@ public enum HistoryText {
                 parts.append("\(photos(failures - (outcome.validated ?? 0))) failed")
             }
             if !parts.isEmpty { out.append(parts.joined(separator: " · ")) }
+        }
+        if let missing = entry.valuesMissing, missing > 0 {
+            out.append("Values before and after are kept for the first 1,000 photos, not for the other \(missing).")
         }
         return out
     }

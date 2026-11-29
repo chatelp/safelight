@@ -53,6 +53,27 @@ check("a new setting has only an after", first.before.MaskGroupBasedCorrections 
 check("a changed table is kept", changes[2].after.ToneCurvePV2012[2] == 10)
 check("values JSON cannot carry are dropped", pcall(JSON.encode, changes))
 
+-- An array keeps its shape when a value cannot be kept; a huge setting is not kept.
+local big = {}
+for index = 1, 30000 do
+    big[index] = index
+end
+local d = photo("D", { RetouchInfo = {}, Look = { 1, 2 } })
+local before2, limited = Develop.settingsBefore({ d })
+check("nothing left out under the limit", limited == nil)
+d.settings = { RetouchInfo = big, Look = { 1, function() end } }
+local changes2 = Develop.changes(before2)
+check("a huge setting is not kept", changes2[1].after.RetouchInfo == "(not kept: too large)")
+check("an array keeps its shape", changes2[1].after.Look[2] == false)
+check("still JSON", pcall(JSON.encode, changes2))
+
+local many = {}
+for index = 1, 1005 do
+    many[index] = photo("P" .. index, { Exposure2012 = 0 })
+end
+local _, left = Develop.settingsBefore(many)
+check("photos past 1,000 are counted", left == 5)
+
 if failures > 0 then
     os.exit(1)
 end

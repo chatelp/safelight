@@ -595,7 +595,7 @@ class Hub:
         mutating = policy_for(command, self.policies, params).mutating
         if client == APP_CLIENT and not mutating:
             return  # the window's own reads, as when they run (see `run`)
-        entry, values = history.job_entry(
+        self._record(
             command,
             params,
             mutating=mutating,
@@ -603,7 +603,6 @@ class Hub:
             state=response["state"],
             error=response.get("error"),
         )
-        self.history.add(entry, values)
 
     # -- jobs -----------------------------------------------------------------------------
 
@@ -671,16 +670,20 @@ class Hub:
         )
 
     def _finish(
-        self, job: Job, state: str, *, result: Any = None, error: dict[str, Any] | None = None
+        self,
+        job: Job,
+        state: str,
+        *,
+        result: Any = None,
+        error: dict[str, Any] | None = None,
+        values: dict[str, Any] | None = None,
     ) -> None:
         if job.finished:
             return
-        # The values before and after an edit go to History, not to the AI client.
-        changes = None
+        # The values before and after an edit (`values`, beside the plugin's answer) go
+        # to History, never to the AI client.
         if isinstance(result, dict) and "changes" in result:
-            result = dict(result)
-            changes = result.pop("changes")
-            changes = changes if isinstance(changes, list) else None
+            result = {k: v for k, v in result.items() if k != "changes"}
         job.state = state
         job.result = result
         job.error = error
@@ -699,7 +702,7 @@ class Hub:
                 duration_ms=duration,
                 error=(error or {}).get("code"),
             )
-            entry, values = history.job_entry(
+            self._record(
                 job.command,
                 job.params,
                 mutating=policy_for(job.command, self.policies, job.params).mutating,
@@ -708,9 +711,16 @@ class Hub:
                 result=result,
                 error=error,
                 approval=job.approval,
-                changes=changes,
+                values=values,
             )
+
+    def _record(self, command: str, params: dict[str, Any], **details: Any) -> None:
+        """Adds a command to History. History never breaks a command or the hub."""
+        try:
+            entry, values = history.job_entry(command, params, **details)
             self.history.add(entry, values)
+        except Exception:
+            LOGGER.exception("Cannot add %s to History", command)
 
     # -- plugin side ----------------------------------------------------------------------
 
@@ -748,8 +758,9 @@ class Hub:
         job = self._jobs.get(str(message.get("id")))
         if job is None or job.finished:
             return False
+        values = message.get("history") if isinstance(message.get("history"), dict) else None
         if message.get("success"):
-            self._finish(job, JobState.SUCCEEDED, result=message.get("result"))
+            self._finish(job, JobState.SUCCEEDED, result=message.get("result"), values=values)
         else:
             raw = message.get("error") or {}
             code = str(raw.get("code") or ErrorCode.COMMAND_FAILED)
@@ -758,6 +769,7 @@ class Hub:
                 job,
                 state,
                 error=_error(code, str(raw.get("message") or "Lightroom reported an error")),
+                values=values,
             )
         return True
 
