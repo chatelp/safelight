@@ -17,4 +17,16 @@ function Result.stoppedBatch(result)
     )
 end
 
+-- The message of an error raised with error("..."), without the position Lua puts in
+-- front of it ('[string "Catalog.lua"]:299: ' or 'Catalog.lua:299: '), which means
+-- nothing to the user. The plugin's log keeps the full text.
+function Result.plainMessage(err)
+    local message = tostring(err)
+    local stripped = message:gsub('^%[string "[^"]*"%]:%d+: ', "", 1)
+    if stripped == message then
+        stripped = message:gsub("^[%w_%./%-]+%.lua:%d+: ", "", 1)
+    end
+    return stripped
+end
+
 return Result

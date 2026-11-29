@@ -291,6 +291,8 @@ private struct PhotoCell: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibility)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        // VoiceOver and other assistive apps press the cell instead of clicking it.
+        .accessibilityAction { library.click(photo.uuid, modifiers: []) }
     }
 
     /// A right-click on a selected photo acts on the whole selection.

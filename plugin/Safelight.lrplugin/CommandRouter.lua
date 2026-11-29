@@ -309,7 +309,7 @@ function CommandRouter.dispatch(request, job)
         return {
             id = requestId,
             success = false,
-            error = { code = "COMMAND_FAILED", message = tostring(result) },
+            error = { code = "COMMAND_FAILED", message = Result.plainMessage(result) },
         }
     end
 
