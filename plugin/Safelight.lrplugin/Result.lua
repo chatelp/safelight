@@ -10,6 +10,16 @@ function Result.isCancelled(value)
     return type(value) == "table" and value.__safelightCancelled == true
 end
 
+-- A failure that still carries the values a handler read before failing (for History):
+-- the router answers COMMAND_FAILED with them.
+function Result.failed(message, changes, limited)
+    return { __safelightFailed = true, message = message, changes = changes, changes_limited = limited }
+end
+
+function Result.isFailed(value)
+    return type(value) == "table" and value.__safelightFailed == true
+end
+
 -- Cancellation answer for a batch that stopped part way.
 function Result.stoppedBatch(result)
     return Result.cancelled(

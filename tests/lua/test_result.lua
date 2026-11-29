@@ -19,6 +19,11 @@ check("a plain message stays", plain("Lightroom is busy: try again") == "Lightro
 check("only the first prefix goes", plain('[string "A.lua"]:1: see B.lua:2: x') == "see B.lua:2: x")
 check("not a string", plain({}) ~= nil)
 
+local failed = Result.failed("gate timed out", { { uuid = "A" } }, 3)
+check("a failure keeps its values", Result.isFailed(failed) and failed.changes[1].uuid == "A"
+    and failed.changes_limited == 3)
+check("a result is not a failure", not Result.isFailed({ updated = 1 }))
+
 if failures > 0 then
     os.exit(1)
 end

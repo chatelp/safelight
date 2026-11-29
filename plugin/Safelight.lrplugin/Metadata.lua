@@ -140,10 +140,12 @@ function Metadata.set(params, job)
     end
     -- The values before are read in the write gate, just before the change; the values
     -- after once the gate is closed, when Lightroom shows them (for Safelight's History).
-    local before = {}
-    local result = Batch.write("Safelight: Metadata", photos, job, function(photo)
+    local before, limited = {}, 0
+    local okWrite, result = LrTasks.pcall(Batch.write, "Safelight: Metadata", photos, job, function(photo)
         if #before < 5000 then
             before[#before + 1] = { photo = photo, values = read(photo) }
+        else
+            limited = limited + 1
         end
         for _, change in ipairs(changes) do
             if change.plugin then
@@ -171,11 +173,17 @@ function Metadata.set(params, job)
                 file_name = okName and fileName or nil, before = old, after = new }
         end
     end
+    limited = limited > 0 and limited or nil
+    if not okWrite then -- earlier chunks may have been written: their values go to History
+        return Result.failed(result, history, limited)
+    end
     result.missing = missing
     result.changes = history
+    result.changes_limited = limited
     if result.cancelled then
         local stopped = Result.stoppedBatch(result)
         stopped.changes = history -- the photos changed before it stopped
+        stopped.changes_limited = limited
         return stopped
     end
     return result

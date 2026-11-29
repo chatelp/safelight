@@ -223,7 +223,8 @@ end
 -- are left out (runEdit).
 local function runGuarded(handler, command, params, job)
     if not EDITING[command] or params.dry_run then
-        return runEdit(handler, command, params, job)
+        local result = runEdit(handler, command, params, job) -- only the result goes on
+        return result
     end
     local before, limited
     local okBefore, photos = LrTasks.pcall(Photos.resolve, params, { allowEmpty = true })
@@ -250,9 +251,9 @@ local function runGuarded(handler, command, params, job)
         end
     end
     if not okRun then
-        return nil, changes, limited, result
+        return nil, changes, limited, result, true
     end
-    return result, changes, limited
+    return result, changes, limited, nil, false
 end
 
 -- The parameters each command accepts, from commands.json (shared with the fake catalog).
@@ -354,27 +355,32 @@ function CommandRouter.dispatch(request, job)
         }
     end
 
-    local ok, result, changes, limited, failure = LrTasks.pcall(runGuarded, handler, command, params, job)
+    local ok, result, changes, limited, failure, failed =
+        LrTasks.pcall(runGuarded, handler, command, params, job)
     if not ok then
-        failure = result
+        failure, failed = result, true
+    elseif Result.isFailed(result) then
+        failure, failed = result.message, true
     end
     -- A handler that reads its own values (metadata.set) gives them with its result, also
-    -- when it stopped part way.
-    if changes == nil and type(result) == "table" and type(result.changes) == "table" then
-        changes = result.changes
-    end
+    -- when it stopped or failed part way.
     if type(result) == "table" then
+        if changes == nil and type(result.changes) == "table" then
+            changes = result.changes
+            limited = limited or result.changes_limited
+        end
         result.changes = nil
+        result.changes_limited = nil
     end
     -- The values before and after go to the hub, which keeps them in History.
     local history = changes and { changes = changes, changes_limited = limited } or nil
 
-    if failure ~= nil then
+    if failed then
         Logger.error("Command failed: " .. command .. " -> " .. tostring(failure))
         return {
             id = requestId,
             success = false,
-            error = { code = "COMMAND_FAILED", message = Result.plainMessage(failure) },
+            error = { code = "COMMAND_FAILED", message = Result.plainMessage(failure or "Unknown error") },
             history = history,
         }
     end
