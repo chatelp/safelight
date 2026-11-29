@@ -18,15 +18,25 @@ are in [CONTRIBUTING.md](CONTRIBUTING.md). This file holds what those don't: how
 
 - Docs and small fixes go straight to `main`. Code goes through a branch and a pull
   request; CI must pass (ruff, ruff format, pytest on 3.11 to 3.13, Lua syntax, Swift
-  tests and app build) before merging. The maintainer merges unless they said otherwise.
+  tests and app build) before merging.
 - Run every check in CONTRIBUTING.md before pushing. `ruff format` is checked in CI.
 - Ask a second agent to review a change before merging it, giving it the diff and what
   to look for, not your conclusions.
+- Merge a PR yourself, without asking the maintainer, when all of these hold: CI passes,
+  a second agent reviewed it and its findings are fixed, and a change to the plugin or
+  the app was tried in the real Lightroom (on test copies) at the commit you merge
+  (`gh pr merge --match-head-commit`). Then tell the maintainer in two lines what landed.
+- The maintainer still decides: writes to their real catalog beyond test copies (running
+  a tool on their photos included), choices they will see (design, behavior, wording of
+  a new feature), and anything that deletes (branches, collections, photos, data).
+- Fewer PRs: a fix found while trying a PR goes into that PR before it is merged, not
+  into a new one.
 
 ## Testing against the real Lightroom
 
 - The plugin is loaded from this checkout through Lightroom's Plug-in Manager. After a
-  Lua change, reload it there (Plug-in Manager, Safelight, Reload). A new Lua file is
+  Lua change, reload it there (Plug-in Manager, Safelight, Reload); an agent with
+  access to Lightroom reloads it itself instead of asking. A new Lua file is
   only seen after restarting Lightroom: a reload then fails with "No script by the name
   …" and disables the plugin (enable it again after the restart). A change to
   `MetadataDefinition.lua` needs a new `schemaVersion`.
