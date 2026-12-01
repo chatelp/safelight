@@ -33,6 +33,15 @@ development you can run any of them with `uv run safelight call <command> '<json
   `validated` and in `failures` with an error starting `VALIDATED`. The router does it
   for every such command (`EDITING` in `CommandRouter.lua`, `EDITING_COMMANDS` in
   `policy.py`).
+- **Values before and after, for History.** For those commands the router reads each
+  photo's Develop settings before and after (at most 1,000 photos), and `metadata.set`
+  reads the fields it sets, in the words it takes. The plugin's message to the hub then
+  carries `history: {changes: [{uuid, file_name, before: {key: value}, after: {key:
+  value}}], changes_limited}` beside the result, only for photos and keys that changed,
+  also when the command stopped or failed part way (some photos may have changed).
+  `changes_limited` counts the photos past the limit. The hub keeps it in History; AI
+  clients never see it. A setting too large to keep (a mask with many strokes) is
+  replaced by a note.
 
 Policy column: R read-only · M changes the catalog (dry run, confirmation past the
 threshold) · S changes the catalog without a dry run · D destructive (always confirmed).

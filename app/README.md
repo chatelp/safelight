@@ -9,7 +9,7 @@ what they did recently, and lets the user change settings and set things up.
 |---|---|
 | `Package.swift` | Swift package: `SafelightCore` (logic, tested) and `Safelight` (the app) |
 | `Sources/SafelightCore/` | Hub API client and models, activity wording, AI client configuration, running the hub (`HubHost`), plugin install |
-| `Sources/Safelight/` | `SafelightApp` (menu bar entry, windows), `AppModel` (state, polling, actions), `StatusView` (popover), `MainWindow` and `LibraryModel` (the main window) |
+| `Sources/Safelight/` | `SafelightApp` (menu bar entry, windows), `AppModel` (state, polling, actions), `StatusView` (popover), `MainWindow` and `LibraryModel` (the main window), `HistoryView` and `HistoryModel` (its History page) |
 | `Tests/SafelightCoreTests/` | Swift Testing tests |
 | `Design/` | Icons, menu bar template images, colors (see [docs/DESIGN.md](../docs/DESIGN.md)) |
 
@@ -72,6 +72,10 @@ It opens the window on sample photos and prints its window number, for
   and takes Safelight's color off; above the user's limit the window asks first. Show
   in Lightroom (⌘L) selects the photos in Lightroom's Library. The lists are read again
   every 5 seconds while the window is open.
+- **History** (in the main window's sidebar): what AI clients did in the catalog, kept
+  90 days by the hub, also while Lightroom is closed. Changes, Everything (reads too) or
+  Failed, for all AI clients or one. A row opens to show the approval, the values before
+  and after (photos that changed the same way share a row) and the first photos.
 - **Dock**: Safelight shows in the Dock as well as in the menu bar.
 - **Preferences window**: color labels by state (changed by Safelight, to straighten by
   hand, validated), names of Safelight's smart collections in Lightroom, snapshot before

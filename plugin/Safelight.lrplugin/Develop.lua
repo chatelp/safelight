@@ -394,4 +394,140 @@ function Develop.captureRanges(params)
     return { format = photo:getRawMetadata("fileFormat"), ranges = ranges, unavailable = unavailable }
 end
 
+-- Safelight's History: the settings an edit changed on each photo, before and after.
+-- The router reads them around every command that changes edits; the hub keeps them on
+-- disk and does not pass them on to the AI client.
+local HISTORY_PHOTOS = 1000
+-- A setting bigger than this many values (a mask painted with many strokes) is not kept:
+-- Lightroom's own History still has it.
+local MAX_NODES = 20000
+local TOO_LARGE = "(not kept: too large)"
+
+-- A value JSON can carry: string keys, finite numbers, no functions, arrays without
+-- holes. `budget.left` counts down the values copied.
+local function plain(value, depth, budget)
+    budget.left = budget.left - 1
+    if budget.left < 0 then
+        return nil
+    end
+    local kind = type(value)
+    if kind == "number" then
+        if value ~= value or value == math.huge or value == -math.huge then
+            return nil
+        end
+        return value
+    end
+    if kind == "string" or kind == "boolean" then
+        return value
+    end
+    if kind ~= "table" or depth > 12 then
+        return nil
+    end
+    local count, isArray = 0, true
+    for key, _ in pairs(value) do
+        count = count + 1
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+            isArray = false
+        end
+    end
+    local out = {}
+    if isArray and count == #value then
+        for index = 1, count do
+            local child = plain(value[index], depth + 1, budget)
+            if child == nil then
+                child = false -- keeps the array an array
+            end
+            out[index] = child
+        end
+    else
+        for key, child in pairs(value) do
+            out[tostring(key)] = plain(child, depth + 1, budget)
+        end
+    end
+    return out
+end
+
+-- A setting's value for History, or a note when it is too large to keep.
+local function kept(value)
+    local budget = { left = MAX_NODES }
+    local out = plain(value, 0, budget)
+    if budget.left < 0 then
+        return TOO_LARGE
+    end
+    return out
+end
+
+local function same(a, b)
+    if a == b then
+        return true
+    end
+    if type(a) ~= "table" or type(b) ~= "table" then
+        return false
+    end
+    for key, value in pairs(a) do
+        if not same(value, b[key]) then
+            return false
+        end
+    end
+    for key, _ in pairs(b) do
+        if a[key] == nil then
+            return false
+        end
+    end
+    return true
+end
+
+local function settingsOf(photo)
+    local ok, settings = LrTasks.pcall(function()
+        return photo:getDevelopSettings()
+    end)
+    return ok and type(settings) == "table" and settings or nil
+end
+
+-- The photos' settings now, to compare after the edit: at most 1,000 photos. Also
+-- returns how many photos are left out past that (nil when none).
+function Develop.settingsBefore(photos, job)
+    local out = {}
+    local count = math.min(#photos, HISTORY_PHOTOS)
+    for index = 1, count do
+        if job and index % 100 == 1 and count > 100 then
+            job.progress(index - 1, count, "Reading the settings before the change")
+        end
+        out[#out + 1] = { photo = photos[index], settings = settingsOf(photos[index]) }
+    end
+    local limited = #photos > count and (#photos - count) or nil
+    return out, limited
+end
+
+-- { {uuid, file_name, before = {key = value}, after = {key = value}} } for the photos
+-- whose settings changed since `Develop.settingsBefore`.
+function Develop.changes(before)
+    local out = {}
+    for _, item in ipairs(before) do
+        local now = item.settings and settingsOf(item.photo)
+        if now then
+            local old, new, changed = {}, {}, false
+            for key, value in pairs(item.settings) do
+                if not same(value, now[key]) then
+                    old[key], new[key], changed = kept(value), kept(now[key]), true
+                end
+            end
+            for key, value in pairs(now) do
+                if item.settings[key] == nil then
+                    new[key], changed = kept(value), true
+                end
+            end
+            if changed then
+                out[#out + 1] = {
+                    uuid = Photos.uuid(item.photo),
+                    file_name = item.photo:getFormattedMetadata("fileName"),
+                    before = old,
+                    after = new,
+                }
+            end
+        end
+    end
+    return out
+end
+
 return Develop

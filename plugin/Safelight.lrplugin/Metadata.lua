@@ -49,6 +49,46 @@ local FIELDS = {
     end, convert = function(v) return v ~= "none" and v or nil end },
 }
 
+-- A field's value now, in the words metadata.set takes (for Safelight's History, so a
+-- change can be put back): "none" for no color, false for not validated.
+local function readField(photo, name, field)
+    local value
+    if field.plugin then
+        value = photo:getPropertyForPlugin(_PLUGIN, field.plugin)
+    else
+        local ok, raw = LrTasks.pcall(function()
+            return photo:getRawMetadata(field.key)
+        end)
+        if ok then
+            value = raw
+        else
+            local okFormatted, formatted = LrTasks.pcall(function()
+                return photo:getFormattedMetadata(field.key)
+            end)
+            value = okFormatted and formatted or nil
+        end
+    end
+    if name == "validated" then
+        return value == "yes"
+    end
+    if name == "label" or name == "geometry_by" or name == "safelight_label" then
+        return (value == nil or value == "") and "none" or value
+    end
+    if name == "rating" or name == "pick" then
+        return tonumber(value) or 0
+    end
+    if name == "gps" then
+        if type(value) == "table" and type(value.latitude) == "number" then
+            return { latitude = value.latitude, longitude = value.longitude }
+        end
+        return false
+    end
+    if name == "gps_altitude" then
+        return tonumber(value)
+    end
+    return type(value) == "string" and value or ""
+end
+
 local function fieldNames()
     local names = {}
     for name, _ in pairs(FIELDS) do
@@ -78,13 +118,35 @@ function Metadata.set(params, job)
         if field.convert then
             value = field.convert(value)
         end
-        changes[#changes + 1] = { key = field.key, plugin = field.plugin, value = value }
+        changes[#changes + 1] = { name = name, field = field, key = field.key, plugin = field.plugin, value = value }
     end
     local photos, missing = Photos.resolve(params)
     if params.dry_run then
         return Batch.plan(photos, "Change metadata of " .. #photos .. " photos", missing)
     end
-    local result = Batch.write("Safelight: Metadata", photos, job, function(photo)
+    local function read(photo)
+        local values = {}
+        for _, change in ipairs(changes) do
+            local ok, value = LrTasks.pcall(readField, photo, change.name, change.field)
+            values[change.name] = { ok = ok, value = value }
+        end
+        return values
+    end
+    local function same(a, b)
+        if type(a) == "table" and type(b) == "table" then
+            return a.latitude == b.latitude and a.longitude == b.longitude
+        end
+        return a == b
+    end
+    -- The values before are read in the write gate, just before the change; the values
+    -- after once the gate is closed, when Lightroom shows them (for Safelight's History).
+    local before, limited = {}, 0
+    local okWrite, result = LrTasks.pcall(Batch.write, "Safelight: Metadata", photos, job, function(photo)
+        if #before < 5000 then
+            before[#before + 1] = { photo = photo, values = read(photo) }
+        else
+            limited = limited + 1
+        end
         for _, change in ipairs(changes) do
             if change.plugin then
                 photo:setPropertyForPlugin(_PLUGIN, change.plugin, change.value)
@@ -93,9 +155,36 @@ function Metadata.set(params, job)
             end
         end
     end)
+    local history = {}
+    for _, item in ipairs(before) do
+        local after = read(item.photo)
+        local old, new, changed = {}, {}, false
+        for name, was in pairs(item.values) do
+            local now = after[name]
+            if was.ok and now.ok and not same(was.value, now.value) then
+                old[name], new[name], changed = was.value, now.value, true
+            end
+        end
+        if changed then
+            local okName, fileName = LrTasks.pcall(function()
+                return item.photo:getFormattedMetadata("fileName")
+            end)
+            history[#history + 1] = { uuid = Photos.uuid(item.photo),
+                file_name = okName and fileName or nil, before = old, after = new }
+        end
+    end
+    limited = limited > 0 and limited or nil
+    if not okWrite then -- earlier chunks may have been written: their values go to History
+        return Result.failed(result, history, limited)
+    end
     result.missing = missing
+    result.changes = history
+    result.changes_limited = limited
     if result.cancelled then
-        return Result.stoppedBatch(result)
+        local stopped = Result.stoppedBatch(result)
+        stopped.changes = history -- the photos changed before it stopped
+        stopped.changes_limited = limited
+        return stopped
     end
     return result
 end

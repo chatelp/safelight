@@ -170,7 +170,18 @@ local function withoutValidated(command, params)
     return narrowed, validated, missing
 end
 
-local function runGuarded(handler, command, params, job)
+-- Commands that change edits through the Develop module, whose settings reach the catalog
+-- a moment after the command returns.
+local THROUGH_DEVELOP = {
+    ["develop.auto_tone"] = true,
+    ["develop.reset"] = true,
+    ["masks.adjust"] = true,
+    ["masks.create"] = true,
+    ["masks.invert"] = true,
+    ["masks.delete"] = true,
+}
+
+local function runEdit(handler, command, params, job)
     local narrowed, validated, missing = withoutValidated(command, params)
     if not narrowed then
         return handler(params, job)
@@ -202,6 +213,47 @@ local function runGuarded(handler, command, params, job)
         end
     end
     return result
+end
+
+-- Runs a command. Returns its result, then, for an edit, the settings it changed on each
+-- photo, before and after, for Safelight's History, and the number of photos whose
+-- values were not kept (past the limit). The values are read also when the command
+-- stopped or failed part way, since some photos may have changed: an error is then
+-- returned as `nil, changes, limited, error` instead of being raised. Validated photos
+-- are left out (runEdit).
+local function runGuarded(handler, command, params, job)
+    if not EDITING[command] or params.dry_run then
+        local result = runEdit(handler, command, params, job) -- only the result goes on
+        return result
+    end
+    local before, limited
+    local okBefore, photos = LrTasks.pcall(Photos.resolve, params, { allowEmpty = true })
+    if okBefore then
+        local kept = {}
+        for _, photo in ipairs(photos) do
+            if not Photos.isValidated(photo) then
+                kept[#kept + 1] = photo
+            end
+        end
+        before, limited = Develop.settingsBefore(kept, job)
+    end
+    local okRun, result = LrTasks.pcall(runEdit, handler, command, params, job)
+    local changes
+    if before then
+        if THROUGH_DEVELOP[command] then
+            LrTasks.sleep(0.5)
+        end
+        local okChanges, found = LrTasks.pcall(Develop.changes, before)
+        if okChanges then
+            changes = found
+        else
+            Logger.error("History values of " .. command .. ": " .. tostring(found))
+        end
+    end
+    if not okRun then
+        return nil, changes, limited, result, true
+    end
+    return result, changes, limited, nil, false
 end
 
 -- The parameters each command accepts, from commands.json (shared with the fake catalog).
@@ -303,13 +355,33 @@ function CommandRouter.dispatch(request, job)
         }
     end
 
-    local ok, result = LrTasks.pcall(runGuarded, handler, command, params, job)
+    local ok, result, changes, limited, failure, failed =
+        LrTasks.pcall(runGuarded, handler, command, params, job)
     if not ok then
-        Logger.error("Command failed: " .. command .. " -> " .. tostring(result))
+        failure, failed = result, true
+    elseif Result.isFailed(result) then
+        failure, failed = result.message, true
+    end
+    -- A handler that reads its own values (metadata.set) gives them with its result, also
+    -- when it stopped or failed part way.
+    if type(result) == "table" then
+        if changes == nil and type(result.changes) == "table" then
+            changes = result.changes
+            limited = limited or result.changes_limited
+        end
+        result.changes = nil
+        result.changes_limited = nil
+    end
+    -- The values before and after go to the hub, which keeps them in History.
+    local history = changes and { changes = changes, changes_limited = limited } or nil
+
+    if failed then
+        Logger.error("Command failed: " .. command .. " -> " .. tostring(failure))
         return {
             id = requestId,
             success = false,
-            error = { code = "COMMAND_FAILED", message = Result.plainMessage(result) },
+            error = { code = "COMMAND_FAILED", message = Result.plainMessage(failure or "Unknown error") },
+            history = history,
         }
     end
 
@@ -318,6 +390,7 @@ function CommandRouter.dispatch(request, job)
             id = requestId,
             success = false,
             error = { code = "CANCELLED", message = tostring(result.message) },
+            history = history,
         }
     end
 
@@ -325,6 +398,7 @@ function CommandRouter.dispatch(request, job)
         id = requestId,
         success = true,
         result = result,
+        history = history,
     }
 end
 

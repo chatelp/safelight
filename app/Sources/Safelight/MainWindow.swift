@@ -20,14 +20,20 @@ struct MainWindow: View {
                 Banners(library: library)
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .navigationTitle(library.state?.title(app.settings) ?? "Safelight")
+            .navigationTitle(library.state?.title(app.settings) ?? "History")
             .navigationSubtitle(subtitle)
-            .searchable(text: $library.search, placement: .toolbar, prompt: "File name")
+            .searchable(text: $library.search, placement: .toolbar,
+                        prompt: library.page == .history ? "Search History" : "File name")
             .inspector(isPresented: inspectorShown) {
                 Inspector(library: library)
                     .inspectorColumnWidth(min: 240, ideal: 270, max: 380)
             }
             .toolbar {
+                if library.page == .history {
+                    ToolbarItemGroup(placement: .principal) {
+                        HistoryToolbar(history: library.history)
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showsInspector.toggle()
@@ -80,6 +86,7 @@ struct MainWindow: View {
     }
 
     private var subtitle: String {
+        if library.page == .history { return "What AI clients did in your catalog" }
         guard let state = library.state, let count = library.count(state) else { return "" }
         let photos = count == 1 ? "1 photo" : "\(count) photos"
         let label = state.label(app.settings)
@@ -87,7 +94,9 @@ struct MainWindow: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let state = library.state {
+        if library.page == .history {
+            HistoryView(history: library.history, library: library)
+        } else if let state = library.state {
             if library.photos.isEmpty {
                 EmptyList(library: library, state: state)
             } else if state == .byHand {
@@ -106,14 +115,22 @@ struct MainWindow: View {
 private struct Sidebar: View {
     @Bindable var library: LibraryModel
 
+    /// The sidebar's selection: a click on a section header selects nothing.
+    private var page: Binding<LibraryModel.Page?> {
+        Binding(get: { library.page }, set: { if let page = $0 { library.page = page } })
+    }
+
     var body: some View {
-        List(selection: $library.state) {
+        List(selection: page) {
             Section("Photos") {
                 ForEach(PhotoState.allCases) { state in
                     Label(state.title(library.app.settings), systemImage: state.symbol)
                         .badge(library.count(state) ?? 0)
-                        .tag(state)
+                        .tag(LibraryModel.Page.photos(state))
                 }
+            }
+            Section("Safelight") {
+                Label("History", systemImage: "clock").tag(LibraryModel.Page.history)
             }
         }
         .safeAreaInset(edge: .bottom) { StatusFooter(app: library.app) }
@@ -203,6 +220,7 @@ private struct Banners: View {
     private var note: String? {
         if let message = library.message ?? library.app.message { return message }
         if library.app.status == nil { return library.app.hubProblem }
+        if library.page == .history { return nil }  // History does not need Lightroom
         if !library.connected {
             return "Lightroom Classic is closed. These are the previews Safelight kept. Open Lightroom Classic to validate photos or show them there."
         }

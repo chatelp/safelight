@@ -287,3 +287,46 @@ private func temporaryHome() throws -> URL {
     store.saveLists(lists)
     #expect(store.loadLists() == lists)
 }
+
+@Test func decodesHistoryAndItsValues() throws {
+    let page = try decode(HistoryPage.self, """
+        {"entries": [{"id": "2026-11-29-ab12", "time": "2026-11-29T14:02:10+01:00", "kind": "change",
+                      "state": "succeeded", "client": "claude-ai", "command": "develop.apply",
+                      "title": "Set Exposure", "photos": 312, "has_values": true,
+                      "approval": {"by": "app", "decision": "approved", "reason": "More than 50.", "affected": 312},
+                      "outcome": {"requested": 312, "updated": 311, "failures": 1, "validated": 1}}],
+         "next": null, "clients": ["claude-ai"], "keep_days": 90}
+        """)
+    let entry = try #require(page.entries.first)
+    #expect(entry.hasValues == true)
+    #expect(entry.date != nil)
+    #expect(page.keepDays == 90)
+    #expect(HistoryText.notes(entry) == [
+        "You approved it in Safelight. More than 50.",
+        "311 of 312 photos changed · 1 photo left alone: you validated it",
+    ])
+
+    let detail = try decode(HistoryDetail.self, """
+        {"id": "2026-11-29-ab12", "photos_ids": ["5A3B-1"], "file_names": {"5A3B-1": "_DSC1.ARW"},
+         "groups": [{"count": 1, "photos": ["5A3B-1"],
+                     "values": [{"key": "Exposure2012", "label": "Exposure", "before": "0.00", "after": "+0.30"}]}]}
+        """)
+    #expect(detail.fileNames?["5A3B-1"] == "_DSC1.ARW")
+    #expect(detail.groups?.first?.values.first?.after == "+0.30")
+}
+
+@Test func historyInPlainWords() {
+    let declined = HistoryEntry(
+        id: "x", time: "2026-11-29T13:12:00+01:00", kind: "declined", state: "declined", client: "claude-ai",
+        title: "Reset Develop settings", approval: .init(by: "app", decision: "declined", reason: nil, affected: 120)
+    )
+    #expect(HistoryText.notes(declined) == ["You declined it in Safelight. Nothing was changed."])
+    #expect(HistoryText.client(HubAPI.clientName) == "You")
+    #expect(HistoryText.client("claude-ai") == "Claude Desktop")
+    #expect(HistoryText.photos(1) == "1 photo")
+
+    let calendar = Calendar(identifier: .gregorian)
+    let now = Date()
+    #expect(HistoryText.day(now, now: now, calendar: calendar) == "Today")
+    #expect(HistoryText.day(now.addingTimeInterval(-86_400), now: now, calendar: calendar) == "Yesterday")
+}
