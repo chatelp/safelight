@@ -186,6 +186,17 @@ async def test_changes_are_kept_with_their_values_and_not_passed_on(safelight_ho
         assert hub_history[1]["approval"]["affected"] == len(everything)
 
 
+def test_settings_of_older_processes_dropped_by_lightroom_are_not_shown():
+    change = {
+        "uuid": "A",
+        "before": {"Contrast2012": 10, "Contrast": 25, "Brightness": 50},
+        "after": {"Contrast2012": 7},
+    }
+    [group] = group_changes([change], "develop.auto_tone")
+    assert [v["label"] for v in group["values"]] == ["Contrast"]
+    assert group["values"][0]["after"] == "+7"
+
+
 def test_odd_answers_never_break_history():
     entry, values = history.job_entry(
         "safelight.collections",

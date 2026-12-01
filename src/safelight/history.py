@@ -531,6 +531,25 @@ def value_text(key: str, value: Any) -> str:
     return "changed"
 
 
+# Settings of Lightroom's older processes (before 2012). Lightroom drops them when an
+# edit moves a photo to the current process (Auto Tone does): kept on disk, but not
+# shown, since Lightroom no longer shows them either.
+_LEGACY_KEYS = frozenset(
+    {
+        "Exposure",
+        "Contrast",
+        "Highlights",
+        "Shadows",
+        "Whites",
+        "Blacks",
+        "Clarity",
+        "Brightness",
+        "FillLight",
+        "HighlightRecovery",
+    }
+)
+
+
 def group_changes(
     changes: list[dict[str, Any]], command: str | None = None
 ) -> list[dict[str, Any]]:
@@ -545,6 +564,8 @@ def group_changes(
         rows = []
         for key in keys:
             old, new = before.get(key), after.get(key)
+            if command != "metadata.set" and key in _LEGACY_KEYS and new is None:
+                continue
             shown = label(key) if command != "metadata.set" else _FIELD_NAMES.get(key, key)
             rows.append(
                 {
