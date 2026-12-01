@@ -65,6 +65,9 @@ buttons: **Show in Lightroom** and **Validate**. Photos Safelight could not stra
 well are left unchanged and listed in the app with the reason. The colors and the
 collection names are yours to choose in the app's preferences.
 
+The app's **History** page shows everything AI assistants did in your catalog over the
+last 90 days: each change with the values before and after, and who approved it.
+
 ## How it works
 
 ```
