@@ -4,90 +4,170 @@
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/chatelp-safelight-7dz4s4?v=93dab9889e040fe309d673784bc87789)](https://m8ven.ai/mcp/chatelp-safelight-7dz4s4?s=readme)
 
-Safelight lets Claude and other MCP clients work in your Adobe Lightroom Classic
-catalog: inspect photos, edit Develop settings and masks, cull large shoots, write
-metadata, organize collections and export, with Lightroom doing the actual work.
+Safelight lets Claude and other AI assistants work in your Adobe Lightroom Classic
+catalog. They can look at your photos, cull a shoot, straighten architecture, adjust
+Develop settings and masks, write metadata, organize collections and export. Lightroom
+does the actual work, and you check the result before it counts.
 
-> **Status: pre-alpha.** It works from a development checkout (see
-> [CONTRIBUTING.md](CONTRIBUTING.md)); there is no installer yet. The first public
+A darkroom safelight is the lamp you can leave on while you handle paper: you see what
+you are doing, and the prints stay safe. Safelight plays that role in your catalog.
+
+> **Status: pre-alpha.** It runs from a development checkout (see
+> [Getting started](#getting-started)); there is no installer yet. The first public
 > release (1.0) will ship as a signed macOS app.
 
 Safelight is not affiliated with or endorsed by Adobe. Lightroom and Lightroom
 Classic are trademarks of Adobe Inc.
 
+## What you can ask
+
+Talk to your AI assistant as you would to an assistant sitting next to you:
+
+- *"Show me yesterday's shoot as a contact sheet and pick the best frame of each burst."*
+- *"Find the blurred and overexposed photos from the wedding and flag them as rejects."*
+- *"Straighten the photos of the exhibition in the folder 2026-05 Lisbon."*
+- *"The sky is too bright on these three: bring it down a bit with a sky mask."*
+- *"Add the keywords Travel › Lisbon and a caption to the selected photos."*
+- *"Export the five-star photos as 2048 px JPEGs for the web."*
+
+The assistant sees what it does: Lightroom's previews come back to it as images, one
+photo at a time or as numbered contact sheets.
+
+## You stay in charge
+
+- **Your approval for big or risky changes.** Past a number of photos you choose (50 by
+  default), and always for deletions and overwriting files, Safelight asks you first:
+  in its own app, or in the AI assistant. Safelight gives the assistant no way to
+  change that number or to turn off read-only mode.
+- **Read-only mode.** One switch, and nothing in the catalog can be changed.
+- **Validated edits stay as they are.** Once you validate a photo's edits, Safelight
+  refuses to change them.
+- **Your corrections come first.** Photos you straightened yourself are left alone, and
+  Safelight's marks never replace a color label you gave a photo.
+- **Easy to go back.** Safelight keeps a snapshot before straightening a photo (unless
+  you turn that off), and puts straightened photos back as they were if you ask.
+- **Through Lightroom only.** Every change goes through Lightroom's own plugin
+  interface. Safelight never writes to the catalog file.
+
+## Checking what the AI did
+
+Photos Safelight straightens are marked, so you can find them and look at them:
+
+| State | Color label (default) | What it means |
+|---|---|---|
+| To check | Purple | Safelight straightened it. Have a look. |
+| To straighten by hand | Yellow | You asked Safelight to undo its correction. It won't try again: straighten it yourself in Lightroom. |
+| Validated | None | You approved it. Safelight won't change its edits again. |
+
+Each state is a smart collection in Lightroom, in a "Safelight" set, and a list in the
+Safelight app's window, with Lightroom's previews, the reason Safelight gave, and two
+buttons: **Show in Lightroom** and **Validate**. Photos Safelight could not straighten
+well are left unchanged and listed in the app with the reason. The colors and the
+collection names are yours to choose in the app's preferences.
+
 ## How it works
 
 ```
 Claude Desktop ─┐
-Claude Code ────┼─► MCP relay ─► Safelight hub ◄── Safelight plugin (inside Lightroom Classic)
-Cursor, Codex ──┘     (stdio)    (localhost only)          ▲
+Claude Code ────┼─► connector ─► Safelight hub ◄── Safelight plugin (inside Lightroom Classic)
+Cursor, Codex ──┘                (on your Mac only)        ▲
                                          ▲            connects when Lightroom opens
                                          │ runs it
-                                  Menu bar app: status, approvals, photos to check,
+                                  Safelight app: status, approvals, photos to check,
                                   preferences, setup
 ```
 
-- The **menu bar app** is your control post. While it is open it runs the hub, shows
-  what is connected and what the AI is doing, asks you to approve big or risky
-  changes, lists the photos that need your eye, and holds your preferences. AI
-  clients open it when they need it; without it installed, they start the hub alone.
-- The **hub** runs on your Mac independently of Lightroom, so AI clients never fail
-  because Lightroom is closed. It applies the safety rules: read-only mode, approval
-  past a number of photos, always for deletions and file overwrites.
-- The **Lightroom plugin** connects to the hub whenever Lightroom Classic is open,
-  and runs every command through the Lightroom SDK. Safelight never edits the
-  catalog file directly.
-- Several AI clients can share the same Lightroom session.
+- The **Safelight app** lives in the menu bar and the Dock. While it is open it runs
+  the hub, shows what is connected and what the AI is doing, asks you to approve big
+  changes, lists the photos to check, and holds your preferences. AI assistants open it
+  when they need it; without it, they start the hub alone.
+- The **connector** is what the AI assistant starts: it offers Safelight's tools to
+  the assistant (through MCP, the standard way assistants use tools) and passes each
+  call to the hub.
+- The **hub** runs on your Mac independently of Lightroom, so the AI never fails because
+  Lightroom is closed: open, close or restart Lightroom whenever you like. It applies the
+  safety rules above. Several AI assistants can share it at once.
+- The **Lightroom plugin** connects to the hub whenever Lightroom Classic is open and
+  runs every command through the Lightroom SDK.
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What it does
 
-- A connection that survives Lightroom being opened, closed or restarted.
-- 27 tools covering Develop settings, masks, metadata, keywords, collections,
-  snapshots, search, export, culling and straightening ([TOOLS.md](docs/TOOLS.md)).
-- Photo previews and contact sheets the AI can look at.
-- Your approval before bulk or risky changes, in the app or in the AI client.
-- Large shoots: batch operations and long jobs with progress.
-- Burst and duplicate grouping, quality checks (focus, exposure, horizon, empty
-  borders) and catalog search.
-- Straightening of architecture and exhibitions with Lightroom's Guided Upright, the
-  AI choosing the guides by eye when the automatic lines are wrong.
-- Know-how that every AI client gets without being told: recipes for common jobs,
-  background guides, and your preferences (color for changed photos, snapshots, real
-  lens names). Where each kind of knowledge goes is in
-  [ARCHITECTURE.md](docs/ARCHITECTURE.md#where-knowledge-lives).
+27 tools ([docs/TOOLS.md](docs/TOOLS.md)):
 
-Still to come for 1.0: a signed and notarized `.dmg`. Lightroom Classic 14 or later,
-macOS only.
+- **Look**: photo previews, numbered contact sheets of up to 48 photos, photo details,
+  Develop settings with masks and snapshots.
+- **Find**: catalog search by text, keywords, folder, collection, camera, lens, dates,
+  rating, flag, exposure settings, GPS and more.
+- **Cull**: bursts and near-duplicates grouped with the best frame picked; blurred,
+  overexposed, underexposed and tilted photos, and empty borders left by a perspective
+  correction or an HDR merge.
+- **Straighten**: architecture and exhibitions with Lightroom's Guided Upright, each
+  photo with its own guides; when the automatic lines are wrong, the AI picks the right
+  ones by eye. Undo puts photos back as they were.
+- **Edit**: Develop sliders (absolute or relative), copying settings between photos,
+  Auto Tone and Auto White Balance, presets, snapshots, AI masks (subject, sky,
+  background, people).
+- **Organize**: ratings, flags, labels, titles, captions and other metadata, keywords,
+  collections and smart collections, virtual copies, rotation.
+- **Export**: format, size, quality, color space, sharpening; existing files are kept
+  unless you approve overwriting them.
+
+Long jobs on large shoots report their progress and can be stopped. The AI also gets
+Safelight's know-how without being told: methods for common jobs (straightening an
+exhibition, sorting duplicates), background on Guided Upright and shift lenses, and
+your preferences (colors, snapshots, the real names of adapted lenses Lightroom gets
+wrong).
+
+## Getting started
+
+Requirements: macOS 14 or later, Lightroom Classic 14 or later, Xcode 16 or later
+(selected with `xcode-select`), [uv](https://docs.astral.sh/uv/), and an AI assistant
+that supports MCP (Claude Desktop, Claude Code, Cursor or Codex).
+
+```bash
+git clone https://github.com/chatelp/safelight.git
+cd safelight
+uv sync
+./scripts/build_app.sh && open build/Safelight.app
+```
+
+Then, from the Safelight icon in the menu bar:
+
+1. **Set Up › Install Lightroom Plugin**, then restart Lightroom Classic.
+2. **Set Up › Connect** your AI assistant (Claude Desktop, Claude Code, Cursor or
+   Codex). For Claude Desktop, Cursor and Codex, the configuration file is backed up
+   first. Restart the assistant.
+3. Ask it something, for example *"What does Safelight see in Lightroom?"*
+
+To work on Safelight itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/safelight/` | Python package: MCP relay and hub; recipes and guides in `data/` |
+| `src/safelight/` | Python package: MCP relay and hub, photo analysis and straightening; recipes and guides in `data/` |
 | `plugin/Safelight.lrplugin/` | Lightroom Classic plugin (Lua) |
-| `app/` | macOS menu bar app (SwiftUI) and design assets |
+| `app/` | macOS app (SwiftUI) and design assets |
 | `docs/` | Architecture, tools ([TOOLS.md](docs/TOOLS.md)), plugin commands ([PLUGIN_COMMANDS.md](docs/PLUGIN_COMMANDS.md)), Lightroom API map ([LIGHTROOM_API.md](docs/LIGHTROOM_API.md)), design ([DESIGN.md](docs/DESIGN.md)) |
 | `scripts/` | Development helpers |
-| `tests/` | Python tests |
-
-## Development
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+| `tests/` | Python and Lua tests |
 
 ## Privacy
 
-Safelight runs on your Mac, with no account and no telemetry. What its tools read goes to
-the AI client that calls them. See [PRIVACY.md](PRIVACY.md).
+Safelight runs on your Mac, with no account and no telemetry. The hub only listens on
+your own machine. What its tools read (photo details, previews) goes to the AI
+assistant that calls them, and from there to that assistant's provider. See
+[PRIVACY.md](PRIVACY.md).
 
 ## Credits
 
 Safelight started as a fork of
 [lightroom-classic-mcp](https://github.com/4xiomdev/lightroom-classic-mcp) by
-4xiom, released under the MIT License. Its Lightroom SDK action code is the
-starting point of Safelight's plugin; the transport, server and tooling are being
-rewritten.
+4xiom, released under the MIT License. Its Lightroom SDK action code was the
+starting point of Safelight's plugin; the transport, server and tooling have been
+rewritten since.
 
 ## License
 
