@@ -31,6 +31,8 @@ Photos.FIELDS = { "geometry", "validated", "rejectReason" }
 -- Read on its own: a field added later must not hide the others before Lightroom has
 -- updated the catalog for it.
 Photos.LATER_FIELDS = { "safelightLabel" }
+-- Safelight's lists (To check, To edit by hand), added after the others.
+Photos.STATE_FIELDS = { "toCheck", "toEdit" }
 
 function Photos.isValidated(photo)
     local ok, value = LrTasks.pcall(function()
@@ -56,11 +58,12 @@ end
 
 local function safelightFields(catalog, photos)
     local values = readFields(catalog, photos, Photos.FIELDS)
-    local later = readFields(catalog, photos, Photos.LATER_FIELDS)
-    for photo, fields in pairs(later) do
-        values[photo] = values[photo] or {}
-        for key, value in pairs(fields) do
-            values[photo][key] = value
+    for _, group in ipairs({ Photos.LATER_FIELDS, Photos.STATE_FIELDS }) do
+        for photo, fields in pairs(readFields(catalog, photos, group)) do
+            values[photo] = values[photo] or {}
+            for key, value in pairs(fields) do
+                values[photo][key] = value
+            end
         end
     end
     return values
@@ -160,6 +163,8 @@ function Photos.summaries(photos)
             geometry_by = nonEmpty(s.geometry),
             reject_reason = nonEmpty(s.rejectReason),
             safelight_label = nonEmpty(s.safelightLabel),
+            to_check = nonEmpty(s.toCheck),
+            to_edit = nonEmpty(s.toEdit),
         }
     end
     return out

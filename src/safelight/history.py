@@ -346,6 +346,7 @@ _TITLES = {
     "safelight.collections": "Updated Safelight's collections",
     "safelight.photos": "Listed Safelight's photos",
     "safelight.tidy": "Took Safelight's color off validated photos",
+    "safelight.revert": "Reverted Safelight's changes",
     "keywords.list": "Listed keywords",
     "develop.get": "Read Develop settings",
     "develop.copy": "Copied Develop settings from another photo",
@@ -445,6 +446,12 @@ def describe(command: str, params: dict[str, Any]) -> str:
         )
         if verb:
             return f"{verb} {named}"
+    if command == "safelight.state":
+        return {
+            "check": "Put in To check",
+            "to_edit": "Moved to To edit by hand",
+            "done": "Marked as done",
+        }.get(params.get("action"), "Changed Safelight's lists")
     if command in _TITLES:
         return _TITLES[command]
     if command.startswith(("system.", "inspect.")):

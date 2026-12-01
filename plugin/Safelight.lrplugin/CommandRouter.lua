@@ -93,6 +93,7 @@ register("keywords.list", Metadata.listKeywords)
 register("keywords.add", Metadata.addKeywords)
 register("keywords.remove", Metadata.removeKeywords)
 register("safelight.tidy", Metadata.tidy)
+register("safelight.state", Metadata.state)
 
 -- Develop.
 register("develop.get", Develop.get)
@@ -102,6 +103,7 @@ register("develop.auto_tone", Develop.autoTone)
 register("develop.auto_white_balance", Develop.autoWhiteBalance)
 register("develop.reset", Develop.reset)
 register("develop.apply_preset", Develop.applyPreset)
+register("safelight.revert", Develop.revert)
 register("presets.list", Develop.listPresets)
 register("snapshots.list", Develop.listSnapshots)
 register("snapshots.create", Develop.createSnapshot)
@@ -140,6 +142,7 @@ local EDITING = {
     ["masks.invert"] = true,
     ["masks.delete"] = true,
     ["photos.rotate"] = true,
+    ["safelight.revert"] = true,
 }
 local VALIDATED = "VALIDATED: the user validated this photo, so Safelight does not change its edits"
 

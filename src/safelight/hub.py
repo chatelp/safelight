@@ -35,10 +35,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, history
+from . import __version__, changes, history
+from .changes import ChangeStore
 from .history import HistoryStore
 from .paths import hub_config_path
-from .policy import CommandPolicy, policy_for
+from .policy import EDITING_COMMANDS, CommandPolicy, policy_for
 from .protocol import (
     ACTIVITY_LOG_SIZE,
     APP_CLIENT,
@@ -234,6 +235,7 @@ class Hub:
         settings_path: Path | None = None,
         review_path: Path | None = None,
         history_path: Path | None = None,
+        changes_path: Path | None = None,
         policies: dict[str, CommandPolicy] | None = None,
         connected_grace_s: float = CONNECTED_GRACE_S,
         delivery_timeout_s: float = DELIVERY_TIMEOUT_S,
@@ -268,6 +270,10 @@ class Hub:
         self.review: list[dict[str, Any]] = _load_review(review_path)
         # What AI clients did, kept on disk 90 days (see history.py).
         self.history = HistoryStore(history_path)
+        # What Safelight changed on each photo, for To check and Revert (see changes.py).
+        self.changes = ChangeStore(changes_path)
+        self.changes.prune()
+        self._marking: set[asyncio.Task[None]] = set()
 
     # -- presence and status ------------------------------------------------------------
 
@@ -451,7 +457,7 @@ class Hub:
         Returns the job's response: finished (succeeded / failed / cancelled), still
         running after wait_s (poll it with get_job), or confirmation_required.
         """
-        params = dict(params or {})
+        params = self._prepare(command, dict(params or {}))
         self._clients[client] = time.monotonic()
         refusal = self._refusal(command)
         if refusal is not None:
@@ -496,6 +502,29 @@ class Hub:
         ):
             self._next_tidy = 0.0  # take Safelight's color off the validated photos now
         return response
+
+    def _labels(self) -> dict[str, str]:
+        """Safelight's colors, for the plugin commands that change its lists."""
+        return {
+            "to_check": self.settings.change_label,
+            "to_edit": self.settings.by_hand_label,
+            "legacy": LEGACY_LABEL,
+        }
+
+    def _prepare(self, command: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Adds what only the hub knows to the commands on Safelight's lists: the colors
+        of the settings, and for Revert the values from before (kept by the hub)."""
+        if command in ("safelight.state", "safelight.revert"):
+            params["labels"] = self._labels()
+        if command == "safelight.revert":
+            uuids = params.get("uuids") if isinstance(params.get("uuids"), list) else []
+            values: dict[str, Any] = {}
+            for uuid_ in uuids:
+                record = self.changes.get(uuid_) if isinstance(uuid_, str) else None
+                if record is not None:
+                    values[uuid_] = record.revert_values()[0]
+            params["values"] = values
+        return params
 
     def _refusal(self, command: str) -> dict[str, Any] | None:
         if self.shutting_down:
@@ -713,6 +742,96 @@ class Hub:
                 approval=job.approval,
                 values=values,
             )
+        if state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED):
+            try:
+                self._after_edit(job, result, values)
+            except Exception:
+                LOGGER.exception("Cannot update Safelight's lists after %s", job.command)
+
+    # -- Safelight's lists: To check and To edit by hand --------------------------------
+
+    def _after_edit(self, job: Job, result: Any, values: dict[str, Any] | None) -> None:
+        """After an AI client's edit, puts the photos it changed visibly in To check (the
+        kinds the user chose in Settings), or takes a kind off when the edit put it back
+        as it was. After a Revert, forgets the values of the photos put back."""
+        result = result if isinstance(result, dict) else {}
+        if job.command == "safelight.revert":
+            reverted = [u for u in result.get("reverted") or [] if isinstance(u, str)]
+            self.changes.forget(reverted)
+            self.review_done(reverted)
+            return
+        if job.command not in EDITING_COMMANDS or job.client in (APP_CLIENT, HUB_CLIENT):
+            return
+        found = (values or {}).get("changes")
+        if not isinstance(found, list) or not found:
+            return
+        if (job.params or {}).get("history_name") == changes.PUT_BACK:
+            # undo_straighten puts the photo back and moves it to To edit by hand itself.
+            self.changes.forget([c.get("uuid") for c in found if isinstance(c, dict)])
+            return
+        records = {
+            r.uuid: r
+            for r in self.changes.add(found, command=job.command, client=job.client, result=result)
+        }
+        enabled = set(self.settings.to_check)
+        groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = {}
+        for change in found:
+            if not isinstance(change, dict) or change.get("uuid") not in records:
+                continue
+            record = records[change["uuid"]]
+            now = record.kinds(self.settings.to_check_exposure)
+            keys = set(change.get("before") or {}) | set(change.get("after") or {})
+            touched = {kind for key in keys if (kind := changes.kind_of(key))}
+            if job.command == "develop.apply_preset":
+                touched.add("preset")
+            add = tuple(changes.words(now & enabled))
+            remove = tuple(changes.words(touched - now))
+            if add or remove:
+                groups.setdefault((add, remove), []).append(record.uuid)
+        for (add, remove), uuids in groups.items():
+            params = {"uuids": uuids, "action": "check", "labels": self._labels()}
+            if add:
+                params["add"] = list(add)
+            if remove:
+                params["remove"] = list(remove)
+            self._mark(params)
+
+    def _mark(self, params: dict[str, Any]) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._run_mark(params))
+        self._marking.add(task)
+        task.add_done_callback(self._marking.discard)
+
+    async def _run_mark(self, params: dict[str, Any]) -> None:
+        outcome = await self._internal("safelight.state", params)
+        if outcome is not None and outcome.get("state") != JobState.SUCCEEDED:
+            LOGGER.warning("Safelight's To check list: %s", outcome.get("error"))
+
+    def photo_changes(self, uuid_: str) -> dict[str, Any]:
+        """What Safelight changed on a photo since the user last checked it (the app's
+        inspector): the values before and after, and who asked."""
+        record = self.changes.get(uuid_)
+        if record is None:
+            return {"uuid": uuid_, "values": [], "clients": [], "can_revert": False}
+        rows = history.group_changes(
+            [{"uuid": uuid_, "before": record.before, "after": record.after}]
+        )
+        values, cannot = record.revert_values()
+        return {
+            "uuid": uuid_,
+            "kinds": changes.words(record.kinds(self.settings.to_check_exposure)),
+            "preset": record.preset,
+            "values": rows[0]["values"] if rows else [],
+            "clients": record.clients or [],
+            "updated": datetime.fromtimestamp(record.updated, UTC).isoformat(timespec="seconds")
+            if record.updated
+            else None,
+            "can_revert": bool(values),
+            "cannot_revert": [history.label(key) for key in cannot],
+        }
 
     def _record(self, command: str, params: dict[str, Any], **details: Any) -> None:
         """Adds a command to History. History never breaks a command or the hub."""
@@ -847,6 +966,7 @@ class Hub:
         params = {
             "validated_label": self.settings.validated_label,
             "legacy_label": LEGACY_LABEL,
+            "labels": self._labels(),
             "check": [entry["id"] for entry in self.review],
         }
         outcome = await self._internal("safelight.tidy", params)
@@ -882,6 +1002,51 @@ class Hub:
             )
         if result.get("validated"):
             self.review_done(list(result["validated"]))
+        self._color_commands(result)
+
+    def _color_commands(self, result: dict[str, Any]) -> None:
+        """What the user did in Lightroom with Safelight's colors (safelight.tidy), in
+        History; validated photos no longer need their values from before."""
+        cleared = [u for u in result.get("cleared") or [] if isinstance(u, str)]
+        commands = result.get("commands") if isinstance(result.get("commands"), dict) else {}
+
+        def ids(name: str) -> list[str]:
+            found = commands.get(name)
+            return [u for u in found if isinstance(u, str)] if isinstance(found, list) else []
+
+        validated = ids("validated")
+        self.changes.forget(cleared + validated)
+        if validated:
+            self.review_done(validated)
+        by_hand = self.settings.collections.get("by_hand") or "To edit by hand"
+        titles = {
+            "validated": f"Validated in Lightroom: {self.settings.change_label} removed",
+            "to_edit": f"Moved to {by_hand} in Lightroom: {self.settings.by_hand_label} set",
+            "done": f"Marked as done in Lightroom: {self.settings.by_hand_label} removed",
+        }
+        for name, title in titles.items():
+            photos = ids(name)
+            if not photos:
+                continue
+            self.history.add(
+                {
+                    "kind": history.CHANGE,
+                    "state": JobState.SUCCEEDED,
+                    "client": APP_CLIENT,
+                    "command": "safelight.tidy",
+                    "title": title,
+                    "photos": len(photos),
+                },
+                {"params": {}, "photos": photos, "changes": []},
+            )
+            self.activity.add(
+                kind="job",
+                client=APP_CLIENT,
+                command="safelight.tidy",
+                state=JobState.SUCCEEDED,
+                affected=len(photos),
+                detail=title,
+            )
 
     async def _internal(self, command: str, params: dict[str, Any]) -> dict[str, Any] | None:
         """Runs one upkeep command; None when it must not run now (read-only, stopping)."""
@@ -1039,6 +1204,9 @@ def build_app(
             return JSONResponse(_failed(ErrorCode.BAD_REQUEST, "No such entry in History."), 404)
         return JSONResponse(entry)
 
+    async def photo_changes(request: Request) -> Response:
+        return JSONResponse(hub.photo_changes(request.path_params["photo_id"]))
+
     async def activity(request: Request) -> Response:
         after = int(_to_float(request.query_params.get("after")) or 0)
         return JSONResponse(hub.activity.since(after))
@@ -1082,6 +1250,7 @@ def build_app(
             Route("/v1/activity", guard(activity), methods=["GET"]),
             Route("/v1/history", guard(history_page), methods=["GET"]),
             Route("/v1/history/{entry_id}", guard(history_entry), methods=["GET"]),
+            Route("/v1/changes/{photo_id}", guard(photo_changes), methods=["GET"]),
             Route("/v1/settings", guard(settings), methods=["GET", "PUT"]),
             Route("/v1/approvals/{approval_id}", guard(approval), methods=["GET", "POST"]),
             Route("/v1/review", guard(review), methods=["GET", "POST"]),
@@ -1144,6 +1313,7 @@ class HubServer:
             settings_path=home / "settings.json",
             review_path=home / "review.json",
             history_path=home / "history",
+            changes_path=home / "changes",
         )
         self.hub.host = host
         # The app passes its own process id: if the app goes away without stopping the

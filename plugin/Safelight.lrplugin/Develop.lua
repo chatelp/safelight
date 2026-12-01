@@ -8,6 +8,7 @@ local LrTasks = import "LrTasks"
 local Batch = require "Batch"
 local DevelopModule = require "DevelopModule"
 local DevelopRanges = require "DevelopRanges"
+local Metadata = require "Metadata"
 local Photos = require "Photos"
 local Result = require "Result"
 
@@ -252,6 +253,119 @@ function Develop.copy(params, job)
     local result = Batch.write("Safelight: Copy Settings", photos, job, function(photo)
         photo:applyDevelopSettings(settings, "Safelight: Copy Settings")
     end)
+    result.missing = missing
+    if result.cancelled then
+        return Result.stoppedBatch(result)
+    end
+    return result
+end
+
+-- Equal settings, numbers within a rounding error (values travel as JSON, whose numbers
+-- keep 14 digits); an empty list and no list are the same.
+local function near(a, b)
+    if type(a) == "number" and type(b) == "number" then
+        return math.abs(a - b) <= 1e-9 * math.max(1, math.abs(a), math.abs(b))
+    end
+    local emptyA = a == nil or (type(a) == "table" and next(a) == nil)
+    local emptyB = b == nil or (type(b) == "table" and next(b) == nil)
+    if emptyA and emptyB then
+        return true
+    end
+    if type(a) ~= "table" or type(b) ~= "table" then
+        return a == b
+    end
+    for key, value in pairs(a) do
+        if not near(value, b[key]) then
+            return false
+        end
+    end
+    for key, _ in pairs(b) do
+        if a[key] == nil then
+            return false
+        end
+    end
+    return true
+end
+
+-- safelight.revert {uuids|target, values = {uuid = {key = {expect, put}}}, labels, dry_run?}:
+-- Revert. Puts back the settings Safelight changed, as they were before; the hub sends
+-- the values it kept (src/safelight/changes.py). A setting is put back only while it still
+-- has Safelight's value (`expect`): one the user changed since stays as the user left it.
+-- Keys are Lightroom's own (no plain names). The photo then leaves To check and its kinds
+-- go to To edit by hand. A photo Lightroom did not put back stays in To check.
+function Develop.revert(params, job)
+    if type(params.values) ~= "table" then
+        error("values are required")
+    end
+    local labels = Metadata.checkLabels(params.labels)
+    local photos, missing = Photos.resolve(params)
+    if params.dry_run then
+        return Batch.plan(photos, "Revert Safelight's changes on " .. #photos .. " photos", missing)
+    end
+    local applied, kept = {}, {}
+    local result = Batch.write("Safelight: Revert", photos, job, function(photo)
+        local uuid = Photos.uuid(photo)
+        local values = params.values[uuid]
+        if type(values) ~= "table" then
+            error("Safelight has no values from before for this photo")
+        end
+        local current = photo:getDevelopSettings() or {}
+        local settings, keys, left = {}, {}, {}
+        for key, value in pairs(values) do
+            if type(value) == "table" and near(current[key], value.expect) then
+                settings[key] = value.put
+                keys[#keys + 1] = key
+            else
+                left[#left + 1] = key
+            end
+        end
+        if #keys > 0 then
+            photo:applyDevelopSettings(settings, "Safelight: Revert")
+        end
+        applied[photo] = settings
+        if #left > 0 then
+            table.sort(left)
+            kept[uuid] = left
+        end
+    end)
+    -- Checked once Lightroom has written them: a setting it did not take keeps the photo
+    -- in To check, reported as a failure.
+    local done, failures = {}, result.failures or {}
+    for _, photo in ipairs(photos) do
+        local settings = applied[photo]
+        if settings then
+            local now = photo:getDevelopSettings() or {}
+            local wrong = {}
+            for key, value in pairs(settings) do
+                if not near(now[key], value) then
+                    wrong[#wrong + 1] = key
+                end
+            end
+            if #wrong == 0 then
+                done[#done + 1] = photo
+            else
+                table.sort(wrong)
+                failures[#failures + 1] = { uuid = Photos.uuid(photo),
+                    error = "Lightroom did not put back " .. table.concat(wrong, ", ") }
+            end
+        end
+    end
+    if #done > 0 then
+        Batch.writeOnce("Safelight: Revert", function()
+            for _, photo in ipairs(done) do
+                local own = Metadata.readOwn(photo)
+                Metadata.setState(photo, own, Metadata.toEditChange(Metadata.wordsOf(own.toCheck)), labels)
+            end
+        end)
+    end
+    local reverted = {}
+    for _, photo in ipairs(done) do
+        reverted[#reverted + 1] = Photos.uuid(photo)
+    end
+    result.updated = #done
+    result.failures = failures
+    result.reverted = reverted
+    result.kept = kept
     result.missing = missing
     if result.cancelled then
         return Result.stoppedBatch(result)

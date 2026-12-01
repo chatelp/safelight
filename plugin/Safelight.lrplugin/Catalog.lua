@@ -258,12 +258,14 @@ local function notValidated(criterion)
     }
 end
 
+-- To check: Safelight changed it in a way the user checks (the kinds in its To check
+-- field); To edit by hand: corrections left to the user (its To edit by hand field).
 local SMART = {
     to_check = function()
-        return notValidated({ criteria = field("geometry"), operation = "==", value = "safelight" })
+        return notValidated({ criteria = field("toCheck"), operation = "notEmpty", value = "" })
     end,
     by_hand = function()
-        return notValidated({ criteria = field("geometry"), operation = "==", value = "by_hand" })
+        return notValidated({ criteria = field("toEdit"), operation = "notEmpty", value = "" })
     end,
     validated = function()
         return { combine = "intersect", { criteria = field("validated"), operation = "==", value = "yes" } }
@@ -271,7 +273,7 @@ local SMART = {
 }
 
 -- Bump when SMART changes, so that existing collections get the new rules.
-local SMART_VERSION = 1
+local SMART_VERSION = 2
 
 local function existing(id, wantSet)
     if not id then

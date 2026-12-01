@@ -27,7 +27,9 @@
     "collections.remove_photos": {"photos": true, "params": ["collection_id"]},
     "collections.delete": {"params": ["collection_id"]},
     "safelight.collections": {"params": ["set", "names"]},
-    "safelight.tidy": {"params": ["validated_label", "legacy_label", "check"]},
+    "safelight.tidy": {"params": ["validated_label", "legacy_label", "labels", "check"]},
+    "safelight.state": {"photos": true, "params": ["action", "add", "remove", "labels"]},
+    "safelight.revert": {"photos": true, "params": ["values", "labels"]},
     "safelight.photos": {"params": ["state", "limit", "offset"]},
 
     "metadata.set": {"photos": true, "params": ["fields"]},
