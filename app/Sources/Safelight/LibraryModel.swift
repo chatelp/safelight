@@ -21,6 +21,7 @@ final class LibraryModel {
             selection = []
             anchor = nil
             search = ""
+            kind = nil
             Task { await refresh() }
         }
     }
@@ -33,6 +34,8 @@ final class LibraryModel {
 
     let history: HistoryModel
     var search = ""
+    /// To check: only the photos with this kind of change (All Changes when nil).
+    var kind: ChangeKind?
     private(set) var lists: [PhotoState: PhotoPage]
     private(set) var counts: [PhotoState: Int] = [:]
     var selection: Set<String> = []
@@ -42,10 +45,33 @@ final class LibraryModel {
     private(set) var loaded: Set<PhotoState> = []
     private(set) var busy = false
     private(set) var message: String?
-    /// A validation above the user's limit, waiting for the user's yes.
-    var pendingValidation: PendingValidation?
+    /// What Safelight changed on each photo (the inspector), read from the hub.
+    private(set) var changes: [String: PhotoChanges] = [:]
+    /// An action above the user's limit, waiting for the user's yes.
+    var pendingAction: PendingAction?
 
-    struct PendingValidation: Identifiable {
+    /// What the window does to photos: each writes to the catalog.
+    enum Action: String {
+        case validate, revert, markDone
+
+        var verb: String {
+            switch self {
+            case .validate: "Validate"
+            case .revert: "Revert"
+            case .markDone: "Mark as Done"
+            }
+        }
+
+        func button(_ count: Int) -> String {
+            switch self {
+            case .markDone: count > 1 ? "Mark \(count) Photos as Done" : "Mark as Done"
+            default: count > 1 ? "\(verb) \(count) Photos" : verb
+            }
+        }
+    }
+
+    struct PendingAction: Identifiable {
+        var action: Action
         var ids: [String]
         var token: String
         var affected: Int
@@ -95,8 +121,10 @@ final class LibraryModel {
     var photos: [PhotoSummary] {
         guard let state, let page = lists[state] else { return [] }
         let query = search.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return page.photos }
-        return page.photos.filter { $0.displayName.localizedCaseInsensitiveContains(query) }
+        return page.photos.filter { photo in
+            (query.isEmpty || photo.displayName.localizedCaseInsensitiveContains(query))
+                && (kind == nil || state != .toCheck || photo.kindsToCheck.contains(kind!))
+        }
     }
 
     var selectedPhotos: [PhotoSummary] { photos.filter { selection.contains($0.uuid) } }
@@ -116,6 +144,20 @@ final class LibraryModel {
     }
 
     func preview(_ uuid: String) -> NSImage? { previews[uuid] }
+
+    /// The kinds of change found in the To check list, for the All Changes menu.
+    var kindsToCheck: [ChangeKind] {
+        let found = Set((lists[.toCheck]?.photos ?? []).flatMap(\.kindsToCheck))
+        return ChangeKind.allCases.filter { found.contains($0) }
+    }
+
+    /// Reads what Safelight changed on the selected photo, for the inspector.
+    func loadChanges(_ uuid: String) {
+        guard !sample else { return }
+        Task {
+            if let found = try? await api.changes(uuid) { changes[uuid] = found }
+        }
+    }
 
     // MARK: Window lifecycle
 
@@ -300,13 +342,32 @@ final class LibraryModel {
     /// Sets Validated on the photos: Safelight won't change their edits again, and the hub
     /// takes Safelight's color off right after. Above the user's limit, the window asks first.
     func validate(_ uuids: [String], token: String? = nil) {
+        perform(.validate, uuids, token: token)
+    }
+
+    /// Revert: puts back what Safelight changed, as it was before; the photos go to To
+    /// edit by hand.
+    func revert(_ uuids: [String], token: String? = nil) {
+        perform(.revert, uuids, token: token)
+    }
+
+    /// Mark as Done: the user made these corrections; the photos leave To edit by hand.
+    func markDone(_ uuids: [String], token: String? = nil) {
+        perform(.markDone, uuids, token: token)
+    }
+
+    private func perform(_ action: Action, _ uuids: [String], token: String?) {
         guard !uuids.isEmpty, canChange || sample, let state else { return }
-        if sample { return finishValidation(uuids, in: state) }
+        if sample { return finish(action, uuids, in: state) }
         busy = true
         Task {
             defer { busy = false }
             do {
-                var response = try await api.validate(uuids, confirm: token)
+                var response = switch action {
+                case .validate: try await api.validate(uuids, confirm: token)
+                case .revert: try await api.revert(uuids, confirm: token)
+                case .markDone: try await api.markDone(uuids, confirm: token)
+                }
                 // A large change can outlast the wait: follow the job until it ends.
                 var polls = 0
                 while response.state == "running" || response.state == "queued", let id = response.jobId, polls < 10 {
@@ -314,21 +375,27 @@ final class LibraryModel {
                     polls += 1
                 }
                 if let confirmation = response.confirmation {
-                    pendingValidation = PendingValidation(
-                        ids: uuids, token: confirmation.token,
+                    pendingAction = PendingAction(
+                        action: action, ids: uuids, token: confirmation.token,
                         affected: confirmation.affected ?? uuids.count, reason: confirmation.reason
                     )
                     return
                 }
                 guard response.succeeded else {
-                    return say(Self.wording(response.error))
+                    return say(Self.wording(response.error, action))
                 }
-                let failed = Set((response.result?.failures ?? []).compactMap(\.uuid))
-                finishValidation(uuids.filter { !failed.contains($0) }, in: state)
+                let failures = response.result?.failures ?? []
+                let failed = Set(failures.compactMap(\.uuid))
+                finish(action, uuids.filter { !failed.contains($0) }, in: state)
+                if let kept = response.result?.kept, !kept.isEmpty {
+                    say(kept.count == 1
+                        ? "1 photo kept settings you changed after Safelight. The rest was reverted."
+                        : "\(kept.count) photos kept settings you changed after Safelight. The rest was reverted.")
+                }
                 if failed.count == 1 {
-                    say("1 photo could not be validated. Look at it in Lightroom Classic.")
+                    say("1 photo could not be changed: \(failures.first?.error ?? "look at it in Lightroom Classic").")
                 } else if failed.count > 1 {
-                    say("\(failed.count) photos could not be validated. Look at them in Lightroom Classic.")
+                    say("\(failed.count) photos could not be changed. Look at them in Lightroom Classic.")
                 }
                 try? await Task.sleep(for: .seconds(2))  // the hub takes the color off meanwhile
                 await refresh()
@@ -339,25 +406,25 @@ final class LibraryModel {
     }
 
     /// The hub's refusals, in the window's words.
-    private static func wording(_ error: JobResponse<MetadataResult>.Failure?) -> String {
+    private static func wording(_ error: JobResponse<MetadataResult>.Failure?, _ action: Action) -> String {
         switch error?.code {
-        case "INVALID_CONFIRMATION": "The approval expired. Validate the photos again."
-        case "READ_ONLY_MODE": "Read-only mode is on. Turn it off in the Safelight menu to validate photos."
+        case "INVALID_CONFIRMATION": "The approval expired. \(action.verb) the photos again."
+        case "READ_ONLY_MODE": "Read-only mode is on. Turn it off in the Safelight menu to change photos."
         case "LIGHTROOM_NOT_CONNECTED", "LIGHTROOM_DISCONNECTED":
-            "Lightroom Classic is not connected. Open it, then validate the photos again."
-        default: error?.message ?? "Lightroom Classic did not validate the photos."
+            "Lightroom Classic is not connected. Open it, then try again."
+        default: error?.message ?? "Lightroom Classic did not change the photos."
         }
     }
 
-    func confirmPendingValidation() {
-        guard let pending = pendingValidation else { return }
-        pendingValidation = nil
-        validate(pending.ids, token: pending.token)
+    func confirmPendingAction() {
+        guard let pending = pendingAction else { return }
+        pendingAction = nil
+        perform(pending.action, pending.ids, token: pending.token)
     }
 
-    /// Takes the validated photos out of the list they were in, moves the selection to
-    /// the next photo, and updates the counts right away (the next refresh confirms them).
-    private func finishValidation(_ done: [String], in state: PhotoState) {
+    /// Takes the photos out of the list they were in, moves the selection to the next
+    /// photo, and updates the counts right away (the next refresh confirms them).
+    private func finish(_ action: Action, _ done: [String], in state: PhotoState) {
         guard var page = lists[state], !done.isEmpty else { return }
         let gone = Set(done)
         let ids = page.photos.map(\.uuid)
@@ -371,9 +438,23 @@ final class LibraryModel {
         page.total = max(0, page.total - removed)
         lists[state] = page
         counts[state] = page.total
-        counts[.validated] = (counts[.validated] ?? 0) + removed
-        loaded.remove(.validated)  // read again from Lightroom when shown
-        say(done.count == 1 ? "Validated 1 photo" : "Validated \(done.count) photos")
+        for uuid in done { changes[uuid] = nil }
+        let into: PhotoState? = switch action {
+        case .validate: .validated
+        case .revert: .byHand
+        case .markDone: nil
+        }
+        if let into {
+            counts[into] = (counts[into] ?? 0) + removed
+            loaded.remove(into)  // read again from Lightroom when shown
+        }
+        let photos = done.count == 1 ? "1 photo" : "\(done.count) photos"
+        let message = switch action {
+        case .validate: "Validated \(photos)"
+        case .revert: "Reverted \(photos). \(done.count == 1 ? "It is" : "They are") in \(PhotoState.byHand.title(app.settings)) now."
+        case .markDone: "Marked \(photos) as done"
+        }
+        say(message)
     }
 
     private func say(_ text: String) {
@@ -395,21 +476,24 @@ final class LibraryModel {
             ("_DSC8440-HDR.dng", ""), ("_DSC8452.ARW", ""), ("_DSC8459.ARW", ""),
         ]
         var toCheck: [PhotoSummary] = []
+        let kinds = ["Geometry", "Geometry", "White Balance", "Exposure", "Geometry", "Masks", "Preset", "Remove"]
         for (index, (name, reason)) in names.enumerated() {
             let uuid = "sample-\(index)"
-            toCheck.append(PhotoSummary(uuid: uuid, fileName: name, label: "purple", geometryBy: "safelight", validated: false))
+            toCheck.append(PhotoSummary(uuid: uuid, fileName: name, label: "purple", geometryBy: "safelight",
+                                        validated: false, toCheck: kinds[index]))
             reasons[uuid] = try? JSONDecoder.snakeCase.decode(
                 HubStatus.ReviewItem.self,
                 from: Data(#"{"id": "\#(uuid)", "file": "\#(name)", "reason": "\#(reason)", "client": "claude-ai"}"#.utf8)
             )
             previews[uuid] = Self.samplePreview(index)
         }
-        let byHand = [("_DSC8344-HDR.dng", "Safelight did not change it: the lines it found disagree with Lightroom's. Draw the guides in Lightroom (Transform, Guided)."),
-                      ("_DSC8102.ARW", "Too few straight lines to straighten it. Draw two vertical guides in Lightroom (Transform, Guided).")]
+        let byHand = [("_DSC8344-HDR.dng", "Safelight did not change it: the lines it found disagree with Lightroom's. Draw the guides in Lightroom (Transform, Guided).", "Geometry"),
+                      ("_DSC8122.ARW", "", "White Balance"),
+                      ("_DSC8102.ARW", "Too few straight lines to straighten it. Draw two vertical guides in Lightroom (Transform, Guided).", "Geometry")]
         var hand: [PhotoSummary] = []
-        for (index, (name, reason)) in byHand.enumerated() {
+        for (index, (name, reason, kind)) in byHand.enumerated() {
             let uuid = "sample-hand-\(index)"
-            hand.append(PhotoSummary(uuid: uuid, fileName: name, label: "yellow", geometryBy: "by_hand"))
+            hand.append(PhotoSummary(uuid: uuid, fileName: name, label: "yellow", geometryBy: "by_hand", toEdit: kind))
             reasons[uuid] = try? JSONDecoder.snakeCase.decode(
                 HubStatus.ReviewItem.self,
                 from: Data(#"{"id": "\#(uuid)", "reason": "\#(reason)"}"#.utf8)
@@ -429,6 +513,16 @@ final class LibraryModel {
         loaded = Set(PhotoState.allCases)
         selection = ["sample-0"]
         anchor = "sample-0"
+        changes["sample-0"] = PhotoChanges(
+            uuid: "sample-0", kinds: ["Geometry"],
+            values: [
+                .init(key: "PerspectiveUpright", label: "Upright", before: "Off", after: "Guided"),
+                .init(key: "PerspectiveVertical", label: "Vertical", before: "0", after: "+3.2"),
+                .init(key: "PerspectiveRotate", label: "Rotate", before: "0.0", after: "\u{2212}0.8"),
+                .init(key: "PerspectiveScale", label: "Scale", before: "100", after: "96"),
+            ],
+            clients: ["claude-ai"], canRevert: true
+        )
     }
 
     static func samplePreview(_ index: Int) -> NSImage {

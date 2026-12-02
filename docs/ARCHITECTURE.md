@@ -67,8 +67,9 @@ A small local daemon, one per user session:
 - keeps an **activity log** and the list of recently seen AI clients;
 - stores the user's **settings** in `settings.json` next to `hub.json`: confirmation
   threshold, read-only mode, the color labels Safelight gives photos by state (changed,
-  to check: purple; to straighten by hand: yellow; validated by the user: color removed),
-  the names of Safelight's smart collections, whether to take a snapshot before a
+  to check: purple; to edit by hand: yellow; validated by the user: color removed),
+  the names of Safelight's smart collections, the kinds of change that put a photo in
+  To check (and from how many EV an exposure change counts), whether to take a snapshot before a
   geometry change, and the real names of lenses Lightroom names wrongly. They are the
   user's stable choices, edited in the app, and every AI client follows them without
   being told;
@@ -139,6 +140,7 @@ through the hub, and the app answers by approval id, never with the token.
 | `GET`/`POST /v1/review` | relays, app | photos to check: list, add (`add`), mark done (`done`) |
 | `GET /v1/history?show=&client=&before=` | app | History, newest first (`show`: `changes`, `all`, `failed`; `before`: the last id of the previous page) |
 | `GET /v1/history/{id}` | app | one History entry with its photos and values, grouped |
+| `GET /v1/changes/{photo id}` | app | what Safelight changed on a photo since the user last checked it: kinds, values before and after, AI clients, whether Revert can put it back |
 | `GET /v1/approvals/{id}?wait_s=`, `POST /v1/approvals/{id}` | relays, app | wait for the user's answer; answer (`approved`, `declined`, or `withdrawn` by the relay) |
 | `POST /v1/plugin/poll` | plugin | long-poll for jobs |
 | `POST /v1/plugin/progress` | plugin | report progress, learn about cancellation |
@@ -212,13 +214,27 @@ progress. It talks to the hub's status API:
 - photos to check: photos an AI client changed that need the user's eye (for example
   a straightened photo with a warning, or lines left to the user), kept by the hub in
   `review.json` until the user marks them done;
-- a main window with Safelight's three lists of photos (to check, to straighten by
-  hand, validated), read with the plugin command `safelight.photos`, which uses the
+- a main window with Safelight's three lists of photos (to check, to edit by hand,
+  validated), read with the plugin command `safelight.photos`, which uses the
   rules of Safelight's smart collections, so the window and Lightroom show the same
   photos. It shows Lightroom's previews (`photos.preview`, kept on disk), the hub's
   reason for each photo, and lets the user validate photos (`metadata.set`; the hub
   then runs its upkeep at once, which takes Safelight's color off) and show them in
   Lightroom (`photos.show`, refused while a command works in the Develop module);
+- Safelight's lists, To check and To edit by hand. After every edit an AI client makes,
+  the hub sorts the settings that changed into kinds (geometry, white balance,
+  exposure from 0.5 EV, profile, preset, masks, remove, tone, color, detail;
+  `src/safelight/changes.py`). The kinds in the user's To Check list go into the
+  photo's To check field (`safelight.state`), which the smart collection, the window and
+  Safelight's color follow; an edit that puts a kind back as it was takes it off. For
+  Revert, the hub keeps per photo the value of each setting before Safelight's first
+  change and after its last (`changes/`, one file per photo, 90 days); a setting
+  someone else changed in between starts again from their value. Revert
+  (`safelight.revert`) puts back only the settings that still have Safelight's value,
+  and the photo moves to To edit by hand; Mark as Done (`safelight.state`, `done`) takes
+  it out. Safelight's own colors are commands in Lightroom too (`safelight.tidy`):
+  taking its To check color off validates a photo, setting its To edit by hand color
+  moves it there, taking that color off marks it as done; each is kept in History;
 - History, in the main window: every command an AI client or the user ran, every
   change the user declined and every change Safelight made on its own, grouped by
   day, with the photos, the approval and, for edits and metadata, the exact values

@@ -39,6 +39,79 @@ public enum PhotoState: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
+/// The kinds of change Safelight sorts its edits into (src/safelight/changes.py). The ones
+/// listed in Settings (To Check) put a photo in To check; the catalog's fields name them
+/// by `word`.
+public enum ChangeKind: String, CaseIterable, Sendable, Identifiable {
+    case geometry
+    case whiteBalance = "white_balance"
+    case exposure
+    case profile
+    case preset
+    case masks
+    case remove
+    case tone
+    case color
+    case detail
+
+    public var id: String { rawValue }
+
+    /// The word in the catalog's To check and To edit by hand fields.
+    public var word: String {
+        switch self {
+        case .geometry: "Geometry"
+        case .whiteBalance: "White Balance"
+        case .exposure: "Exposure"
+        case .profile: "Profile"
+        case .preset: "Preset"
+        case .masks: "Masks"
+        case .remove: "Remove"
+        case .tone: "Tone"
+        case .color: "Color"
+        case .detail: "Detail"
+        }
+    }
+
+    /// The name in Settings, To Check.
+    public var title: String {
+        switch self {
+        case .profile: "Profile and black & white"
+        case .remove: "Remove and healing"
+        case .detail: "Detail and lens corrections"
+        default: word
+        }
+    }
+
+    /// What it covers, in Settings.
+    public var detail: String? {
+        switch self {
+        case .geometry: "Upright, perspective, crop"
+        case .remove: "Content Safelight took out of the photo"
+        case .tone: "Contrast, highlights, shadows, whites, blacks"
+        case .color: "Color mixer, color grading"
+        case .detail: "Sharpening, noise reduction, lens profile"
+        default: nil
+        }
+    }
+
+    /// What the user does by hand for it, in the To edit by hand list.
+    public var byHand: String {
+        switch self {
+        case .geometry: "Straighten"
+        default: word
+        }
+    }
+
+    public static let defaults = ["geometry", "white_balance", "exposure", "profile", "preset", "masks", "remove"]
+
+    /// The kinds named in a catalog field ("Geometry, White Balance").
+    public static func of(_ field: String?) -> [ChangeKind] {
+        guard let field else { return [] }
+        let named = Set(field.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+        return allCases.filter { named.contains($0.word.lowercased()) }
+    }
+}
+
 /// A photo as the plugin describes it (`Photos.summaries`), with the fields the window uses.
 public struct PhotoSummary: Codable, Sendable, Equatable, Identifiable {
     public var uuid: String
@@ -49,8 +122,14 @@ public struct PhotoSummary: Codable, Sendable, Equatable, Identifiable {
     public var capturedAt: String?
     public var virtualCopy: Bool?
     public var copyName: String?
+    /// Safelight's lists: the kinds of change to check, and the corrections to make by hand.
+    public var toCheck: String?
+    public var toEdit: String?
 
     public var id: String { uuid }
+
+    public var kindsToCheck: [ChangeKind] { ChangeKind.of(toCheck) }
+    public var kindsToEdit: [ChangeKind] { ChangeKind.of(toEdit) }
 
     /// The file name, with the copy name for a virtual copy.
     public var displayName: String {
@@ -63,7 +142,8 @@ public struct PhotoSummary: Codable, Sendable, Equatable, Identifiable {
 
     public init(
         uuid: String, fileName: String? = nil, label: String? = nil, geometryBy: String? = nil,
-        validated: Bool? = nil, capturedAt: String? = nil, virtualCopy: Bool? = nil, copyName: String? = nil
+        validated: Bool? = nil, capturedAt: String? = nil, virtualCopy: Bool? = nil, copyName: String? = nil,
+        toCheck: String? = nil, toEdit: String? = nil
     ) {
         self.uuid = uuid
         self.fileName = fileName
@@ -73,6 +153,32 @@ public struct PhotoSummary: Codable, Sendable, Equatable, Identifiable {
         self.capturedAt = capturedAt
         self.virtualCopy = virtualCopy
         self.copyName = copyName
+        self.toCheck = toCheck
+        self.toEdit = toEdit
+    }
+}
+
+/// What Safelight changed on a photo since the user last checked it (`GET /v1/changes/{id}`).
+public struct PhotoChanges: Decodable, Sendable, Equatable {
+    public var uuid: String
+    public var kinds: [String]?
+    public var preset: String?
+    public var values: [HistoryDetail.Value]
+    public var clients: [String]
+    public var updated: String?
+    public var canRevert: Bool
+    public var cannotRevert: [String]?
+
+    public init(uuid: String, kinds: [String]? = nil, preset: String? = nil, values: [HistoryDetail.Value] = [],
+                clients: [String] = [], updated: String? = nil, canRevert: Bool = false, cannotRevert: [String]? = nil) {
+        self.uuid = uuid
+        self.kinds = kinds
+        self.preset = preset
+        self.values = values
+        self.clients = clients
+        self.updated = updated
+        self.canRevert = canRevert
+        self.cannotRevert = cannotRevert
     }
 }
 
@@ -109,6 +215,9 @@ public struct MetadataResult: Decodable, Sendable, Equatable {
     public var requested: Int?
     public var updated: Int?
     public var failures: [Failure]?
+    /// Revert: the photos put back, and per photo the settings the user changed since.
+    public var reverted: [String]?
+    public var kept: [String: [String]]?
 }
 
 /// What `photos.show` reports.
@@ -157,6 +266,15 @@ public enum LibraryParams {
     public struct Show: Encodable, Sendable {
         public var uuids: [String]
         public var state: PhotoState?
+    }
+
+    public struct Photos: Encodable, Sendable {
+        public var uuids: [String]
+    }
+
+    public struct State: Encodable, Sendable {
+        public var uuids: [String]
+        public var action: String
     }
 
     public struct Validate: Encodable, Sendable {
@@ -214,6 +332,22 @@ extension HubAPI {
             "metadata.set", LibraryParams.Validate(uuids: uuids, fields: .init(validated: true)),
             confirm: confirm, waitS: 120
         )
+    }
+
+    /// Revert: puts back what Safelight changed on the photos, as it was before (the hub
+    /// sends the values it kept); they go to To edit by hand. Asks first above the limit.
+    public func revert(_ uuids: [String], confirm: String? = nil) async throws -> JobResponse<MetadataResult> {
+        try await run("safelight.revert", LibraryParams.Photos(uuids: uuids), confirm: confirm, waitS: 120)
+    }
+
+    /// Mark as Done: the user made these corrections; the photos leave To edit by hand.
+    public func markDone(_ uuids: [String], confirm: String? = nil) async throws -> JobResponse<MetadataResult> {
+        try await run("safelight.state", LibraryParams.State(uuids: uuids, action: "done"), confirm: confirm, waitS: 120)
+    }
+
+    public func changes(_ uuid: String) async throws -> PhotoChanges {
+        let path = "/v1/changes/" + (uuid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? uuid)
+        return try Self.decoder.decode(PhotoChanges.self, from: try await request("GET", path))
     }
 
     /// Every photo on the hub's list of photos to check, with why (at most 200).

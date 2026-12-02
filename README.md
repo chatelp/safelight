@@ -51,19 +51,22 @@ photo at a time or as numbered contact sheets.
 
 ## Checking what the AI did
 
-Photos Safelight straightens are marked, so you can find them and look at them:
+Photos Safelight changes visibly are marked, so you can find them and look at them:
 
 | State | Color label (default) | What it means |
 |---|---|---|
-| To check | Purple | Safelight straightened it. Have a look. |
-| To straighten by hand | Yellow | You asked Safelight to undo its correction. It won't try again: straighten it yourself in Lightroom. |
+| To check | Purple | Safelight made a visible change (geometry, white balance, exposure, profile, preset, masks, remove). Have a look. |
+| To edit by hand | Yellow | You reverted Safelight's change, or Safelight left it to you. Make the correction yourself in Lightroom, then mark it as done. |
 | Validated | None | You approved it. Safelight won't change its edits again. |
 
 Each state is a smart collection in Lightroom, in a "Safelight" set, and a list in the
-Safelight app's window, with Lightroom's previews, the reason Safelight gave, and two
-buttons: **Show in Lightroom** and **Validate**. Photos Safelight could not straighten
-well are left unchanged and listed in the app with the reason. The colors and the
-collection names are yours to choose in the app's preferences.
+Safelight app's window, with Lightroom's previews, the reason Safelight gave, what it
+changed (values before and after) and the buttons **Show in Lightroom**, **Validate**,
+**Revert** (puts back what Safelight changed, as it was before) and **Mark as Done**.
+Which changes count as visible is yours to choose in the app's preferences (To Check),
+like the colors and the collection names. Safelight's colors work in Lightroom too:
+take its purple off to validate a photo, give it its yellow to edit it by hand, take
+the yellow off once it is done.
 
 The app's **History** page shows everything AI assistants did in your catalog over the
 last 90 days: each change with the values before and after, and who approved it.
