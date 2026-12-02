@@ -230,8 +230,9 @@ progress. It talks to the hub's status API:
   Revert, the hub keeps per photo the value of each setting before Safelight's first
   change and after its last (`changes/`, one file per photo, 90 days); a setting
   someone else changed in between starts again from their value. Revert
-  (`safelight.revert`) puts back only the settings that still have Safelight's value,
-  and the photo moves to To edit by hand; Mark as Done (`safelight.state`, `done`) takes
+  (`safelight.revert`) puts back a kind only when all its settings still have
+  Safelight's value, and the photo moves to To edit by hand; a color an AI client sets
+  is recorded as the user's, so it is never read as a command; Mark as Done (`safelight.state`, `done`) takes
   it out. Safelight's own colors are commands in Lightroom too (`safelight.tidy`):
   taking its To check color off validates a photo, setting its To edit by hand color
   moves it there, taking that color off marks it as done; each is kept in History;

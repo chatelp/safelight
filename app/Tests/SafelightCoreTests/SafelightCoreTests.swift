@@ -350,3 +350,16 @@ private func temporaryHome() throws -> URL {
     )
     #expect(changes.canRevert && changes.values.first?.after == "0.020")
 }
+
+@Test func readsRevertAnswersAsThePluginWritesThem() throws {
+    // Lua's JSON writes an empty table as [], also where an object is meant.
+    let empty = try HubAPI.decoder.decode(
+        MetadataResult.self,
+        from: Data(#"{"requested": 1, "updated": 1, "reverted": ["A"], "kept": [], "failures": []}"#.utf8)
+    )
+    #expect(empty.reverted == ["A"] && empty.kept == nil && empty.failures == [])
+    let kept = try HubAPI.decoder.decode(
+        MetadataResult.self, from: Data(#"{"updated": 1, "kept": {"A": ["Tint", "Temperature"]}}"#.utf8)
+    )
+    #expect(kept.kept?["A"] == ["Tint", "Temperature"])
+}

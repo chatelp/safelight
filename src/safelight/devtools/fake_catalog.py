@@ -613,6 +613,8 @@ class FakeCatalog:
             raise CommandError("COMMAND_FAILED", "labels are required")
         photos = self._resolve(params)
         if params.get("dry_run"):
+            if action == "done":
+                return self._plan(photos, f"Mark {len(photos)} photos as done")
             return self._plan(photos, f"Change Safelight's lists for {len(photos)} photos")
         for photo in photos:
             if action == "check":
@@ -645,13 +647,21 @@ class FakeCatalog:
                 )
                 continue
             state = self._edit_state(photo)
+
+            def near(now: Any, expect: Any) -> bool:
+                return same(now, expect) or (now in (None, [], {}) and expect in (None, [], {}))
+
+            changed_since = {
+                value.get("group", key) if isinstance(value, dict) else key
+                for key, value in wanted.items()
+                if not isinstance(value, dict) or not near(state.get(key), value.get("expect"))
+            }
             left = []
             for key, value in wanted.items():
                 if not isinstance(value, dict):
                     left.append(key)
                     continue
-                now, expect = state.get(key), value.get("expect")
-                if same(now, expect) or (now in (None, [], {}) and expect in (None, [], {})):
+                if value.get("group", key) not in changed_since:
                     if key == "MaskGroupBasedCorrections":
                         photo["masks"] = copy.deepcopy(value.get("put") or [])
                     else:
@@ -701,13 +711,7 @@ class FakeCatalog:
                     photo["to_check"] = photo["to_edit"] = None
                     cleared.append(photo["uuid"])
                 continue
-            # Photos straightened before the lists: only the list field, not the color.
-            if migrate and photo["geometry_by"] == "safelight" and not photo["to_check"]:
-                photo["to_check"] = "Geometry"
-                migrated += 1
-            elif migrate and photo["geometry_by"] == "by_hand" and not photo["to_edit"]:
-                photo["to_edit"] = "Geometry"
-                migrated += 1
+            pre = (photo["geometry_by"], photo["to_check"], photo["to_edit"])
             if record and record != "user" and label != record:
                 command = None
                 if labels and record == labels["to_check"] and photo["to_check"]:
@@ -725,21 +729,36 @@ class FakeCatalog:
                     command = "done"
                 if command is None:
                     photo["safelight_label"] = "user"
-                    continue
-                with_legacy = {**labels, "legacy": legacy}
-                if command == "validated":
-                    photo["validated"] = True
-                    photo["to_check"] = photo["to_edit"] = None
-                    photo["safelight_label"] = "user"  # any color from now on is theirs
-                elif command == "to_edit":
-                    photo["safelight_label"] = label
-                    words = self._words(photo["to_check"])
-                    self._set_state(photo, self._to_edit_change(words), with_legacy)
                 else:
-                    photo["safelight_label"] = None
-                    words = self._words(photo["to_edit"])
-                    self._set_state(photo, self._done_change(words), with_legacy)
-                commands[command].append(photo["uuid"])
+                    with_legacy = {**labels, "legacy": legacy}
+                    if command == "validated":
+                        photo["validated"] = True
+                        photo["to_check"] = photo["to_edit"] = None
+                        photo["safelight_label"] = "user"  # any color from now on is theirs
+                    elif command == "to_edit":
+                        photo["safelight_label"] = label
+                        words = self._words(photo["to_check"])
+                        self._set_state(photo, self._to_edit_change(words), with_legacy)
+                    else:
+                        photo["safelight_label"] = None
+                        words = self._words(photo["to_edit"])
+                        self._set_state(photo, self._done_change(words), with_legacy)
+                    commands[command].append(photo["uuid"])
+            # The Geometry field and the lists say the same; once, photos straightened
+            # before the lists join To check. Only list fields: the color stays.
+            geometry, to_check, to_edit = pre
+            in_edit = "geometry" in (w.lower() for w in self._words(to_edit))
+            in_check = "geometry" in (w.lower() for w in self._words(to_check))
+            if geometry == "by_hand" and not in_edit:
+                if photo["geometry_by"] == "by_hand":
+                    photo["to_edit"] = self._changed_words(photo["to_edit"], ["Geometry"], None)
+            elif geometry == "user" and (in_edit or in_check) and labels:
+                if photo["geometry_by"] == "user":
+                    change = {"remove_check": ["Geometry"], "remove_edit": ["Geometry"]}
+                    self._set_state(photo, change, {**labels, "legacy": legacy})
+            elif migrate and geometry == "safelight" and not to_check:
+                photo["to_check"] = "Geometry"
+                migrated += 1
         if migrate:
             self.lists_migrated = True
         validated = [

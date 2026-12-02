@@ -8,6 +8,7 @@ local LrTasks = import "LrTasks"
 local Batch = require "Batch"
 local DevelopModule = require "DevelopModule"
 local DevelopRanges = require "DevelopRanges"
+local Logger = require "Logger"
 local Metadata = require "Metadata"
 local Photos = require "Photos"
 local Result = require "Result"
@@ -289,8 +290,10 @@ end
 
 -- safelight.revert {uuids|target, values = {uuid = {key = {expect, put}}}, labels, dry_run?}:
 -- Revert. Puts back the settings Safelight changed, as they were before; the hub sends
--- the values it kept (src/safelight/changes.py). A setting is put back only while it still
--- has Safelight's value (`expect`): one the user changed since stays as the user left it.
+-- the values it kept (src/safelight/changes.py). Settings are put back by `group` (a kind
+-- of change: WhiteBalance with Temperature and Tint, the crop with the transform), and a
+-- group only while all its settings still have Safelight's value (`expect`): a group the
+-- user changed since stays as the user left it.
 -- Keys are Lightroom's own (no plain names). The photo then leaves To check and its kinds
 -- go to To edit by hand. A photo Lightroom did not put back stays in To check.
 function Develop.revert(params, job)
@@ -310,9 +313,15 @@ function Develop.revert(params, job)
             error("Safelight has no values from before for this photo")
         end
         local current = photo:getDevelopSettings() or {}
+        local changedSince = {}
+        for key, value in pairs(values) do
+            if type(value) ~= "table" or not near(current[key], value.expect) then
+                changedSince[type(value) == "table" and value.group or key] = true
+            end
+        end
         local settings, keys, left = {}, {}, {}
         for key, value in pairs(values) do
-            if type(value) == "table" and near(current[key], value.expect) then
+            if type(value) == "table" and not changedSince[value.group or key] then
                 settings[key] = value.put
                 keys[#keys + 1] = key
             else
@@ -353,8 +362,13 @@ function Develop.revert(params, job)
     if #done > 0 then
         Batch.writeOnce("Safelight: Revert", function()
             for _, photo in ipairs(done) do
-                local own = Metadata.readOwn(photo)
-                Metadata.setState(photo, own, Metadata.toEditChange(Metadata.wordsOf(own.toCheck)), labels)
+                local ok, err = LrTasks.pcall(function()
+                    local own = Metadata.readOwn(photo)
+                    Metadata.setState(photo, own, Metadata.toEditChange(Metadata.wordsOf(own.toCheck)), labels)
+                end)
+                if not ok then
+                    Logger.error("Revert: lists of " .. tostring(Photos.uuid(photo)) .. ": " .. tostring(err))
+                end
             end
         end)
     end
@@ -365,7 +379,7 @@ function Develop.revert(params, job)
     result.updated = #done
     result.failures = failures
     result.reverted = reverted
-    result.kept = kept
+    result.kept = next(kept) ~= nil and kept or nil -- an empty table would be a JSON list
     result.missing = missing
     if result.cancelled then
         return Result.stoppedBatch(result)

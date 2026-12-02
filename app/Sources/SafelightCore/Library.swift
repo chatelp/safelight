@@ -218,6 +218,18 @@ public struct MetadataResult: Decodable, Sendable, Equatable {
     /// Revert: the photos put back, and per photo the settings the user changed since.
     public var reverted: [String]?
     public var kept: [String: [String]]?
+
+    private enum CodingKeys: String, CodingKey { case requested, updated, failures, reverted, kept }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requested = try container.decodeIfPresent(Int.self, forKey: .requested)
+        updated = try container.decodeIfPresent(Int.self, forKey: .updated)
+        failures = try container.decodeIfPresent([Failure].self, forKey: .failures)
+        reverted = try container.decodeIfPresent([String].self, forKey: .reverted)
+        // The plugin's JSON writes an empty table as a list: nothing kept.
+        kept = try? container.decodeIfPresent([String: [String]].self, forKey: .kept)
+    }
 }
 
 /// What `photos.show` reports.

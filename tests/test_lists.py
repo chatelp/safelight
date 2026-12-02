@@ -26,7 +26,6 @@ def test_settings_sort_into_kinds():
     assert kind_of("RedEyeInfo") is None
     assert kind_of("ProcessVersion") is None
     assert changes.words({"white_balance", "geometry"}) == ["Geometry", "White Balance"]
-    assert changes.kinds_of_words("White Balance, geometry") == ["geometry", "white_balance"]
 
 
 def test_values_from_before_safelight_and_from_after_the_user():
@@ -50,8 +49,12 @@ def test_values_from_before_safelight_and_from_after_the_user():
         change({}, {"MaskGroupBasedCorrections": [{"What": "Mask"}]}), command="x", client="c"
     )
     values, cannot = store.get("A").revert_values()
-    assert values["MaskGroupBasedCorrections"] == {"expect": [{"What": "Mask"}], "put": []}
-    assert values["Exposure2012"] == {"expect": 1.2, "put": 1.0}
+    assert values["MaskGroupBasedCorrections"] == {
+        "expect": [{"What": "Mask"}],
+        "put": [],
+        "group": "masks",
+    }
+    assert values["Exposure2012"] == {"expect": 1.2, "put": 1.0, "group": "exposure"}
     assert cannot == []
     store.add(
         change(
@@ -213,3 +216,91 @@ def test_a_record_survives_a_new_hub(tmp_path):
     assert isinstance(again, Record) and again.after == {"Tint": 9}
     ChangeStore(tmp_path).forget(["A"])
     assert ChangeStore(tmp_path).get("A") is None
+
+
+async def test_what_ai_clients_do_is_not_taken_for_the_user_s_commands(safelight_home, monkeypatch):
+    monkeypatch.setattr(hub_module, "UPKEEP_EVERY_S", 0.1)
+    async with lightroom(safelight_home) as (catalog, client):
+        a, b = list(catalog.photos)[:2]
+        await client.run(
+            "develop.apply", {"uuids": [a, b], "settings": {"Temperature": 4000}}, client="cursor"
+        )
+        assert await _marked(catalog, a, "White Balance")
+        # An AI client taking Safelight's purple off does not validate the photo.
+        await client.run(
+            "metadata.set", {"uuids": [a], "fields": {"label": "none"}}, client="cursor"
+        )
+        await _until(lambda: False, 0.4)
+        assert catalog.photos[a]["validated"] is False
+        assert catalog.photos[a]["safelight_label"] == "user"
+        assert catalog.photos[a]["to_check"] == "White Balance"
+        # A name in Lightroom's History panel does not hide a change from To check.
+        await client.run(
+            "develop.apply",
+            {"uuids": [b], "settings": {"CropTop": 0.1}, "history_name": changes.PUT_BACK},
+            client="cursor",
+        )
+        await _until(lambda: False, 0.3)
+        detail = await client._call_hub("GET", f"/v1/changes/{b}", None, 5, None)
+        assert "Temp" in [v["label"] for v in detail["values"]]  # undo_straighten's own put
+        assert "Crop top" not in [v["label"] for v in detail["values"]]  # back is geometry only
+
+
+async def test_a_kind_moved_to_edit_by_hand_stays_there(safelight_home, monkeypatch):
+    monkeypatch.setattr(hub_module, "UPKEEP_EVERY_S", 0.1)
+    async with lightroom(safelight_home) as (catalog, client):
+        a = next(iter(catalog.photos))
+        photo = catalog.photos[a]
+        await client.run(
+            "develop.apply", {"uuids": [a], "settings": {"Temperature": 4000}}, client="cursor"
+        )
+        assert await _marked(catalog, a, "White Balance")
+        photo["label"] = "yellow"  # the user, in Lightroom
+        assert await _until(lambda: photo["to_edit"] == "White Balance")
+        await client.run(
+            "develop.apply", {"uuids": [a], "settings": {"Exposure2012": 1.0}}, client="cursor"
+        )
+        assert await _marked(catalog, a, "Exposure")
+        assert photo["to_edit"] == "White Balance"
+
+
+async def test_revert_puts_back_a_kind_only_when_the_user_left_it_alone(safelight_home):
+    async with lightroom(safelight_home) as (catalog, client):
+        a = next(iter(catalog.photos))
+        photo = catalog.photos[a]
+        photo["settings"]["Tint"] = 0  # Lightroom has every setting
+        await client.run(
+            "develop.apply",
+            {"uuids": [a], "settings": {"Temperature": 4000, "Tint": 10, "Exposure2012": 1}},
+            client="cursor",
+        )
+        assert await _marked(catalog, a, "White Balance, Exposure")
+        photo["settings"]["Tint"] = 15  # the user's own tint, with Safelight's temperature
+        reverted = await client.run("safelight.revert", {"uuids": [a]}, client=APP)
+        assert reverted["result"]["kept"] == {a: ["Temperature", "Tint"]}
+        assert photo["settings"]["Temperature"] == 4000 and photo["settings"]["Tint"] == 15
+        assert photo["settings"]["Exposure2012"] == 0.0
+
+
+async def test_the_geometry_field_and_the_lists_say_the_same(safelight_home, monkeypatch):
+    monkeypatch.setattr(hub_module, "UPKEEP_EVERY_S", 0.1)
+    async with lightroom(safelight_home) as (catalog, _):
+        a = next(iter(catalog.photos))
+        photo = catalog.photos[a]
+        assert await _until(lambda: catalog.lists_migrated)
+        photo["geometry_by"] = "by_hand"  # set in Lightroom's Metadata panel
+        assert await _until(lambda: photo["to_edit"] == "Geometry")
+        photo["geometry_by"] = "user"  # Corrected by you
+        assert await _until(lambda: photo["to_edit"] is None)
+
+
+def test_photos_past_the_limit_for_values_are_marked_like_the_others():
+    hub = hub_module.Hub()
+    marked = []
+    hub._mark = marked.append
+    job = hub_module.Job(
+        id="j", command="develop.apply", params={"uuids": ["A", "B", "C"]}, client="cursor"
+    )
+    change = {"uuid": "A", "before": {"Temperature": 5500}, "after": {"Temperature": 4000}}
+    hub._after_edit(job, {"failures": []}, {"changes": [change], "changes_limited": 2})
+    assert [(m["uuids"], m["add"]) for m in marked] == [(["A", "B", "C"], ["White Balance"])]

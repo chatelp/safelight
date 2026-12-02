@@ -212,6 +212,9 @@ final class LibraryModel {
             anchor = first.uuid
         }
         loadPreviews(for: photos.map(\.uuid))
+        if state == .toCheck, selection.count == 1, let uuid = selection.first {
+            loadChanges(uuid)  // the inspector follows edits made meanwhile
+        }
     }
 
     /// Reads a list again, as many pages as were shown (Load More), at most 5,000 photos.

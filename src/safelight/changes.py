@@ -156,6 +156,15 @@ def kind_of(key: str) -> str | None:
     return None
 
 
+def group_of(key: str) -> str:
+    """The settings Revert puts back together: a kind's settings depend on each other
+    (WhiteBalance and Temperature, the crop and the transform), so a kind is put back
+    only when none of its settings changed since."""
+    if key.startswith(_DETAILS):
+        return "geometry"
+    return kind_of(key) or key
+
+
 def same(a: Any, b: Any) -> bool:
     """Equal values, numbers within a rounding error (JSON may round the last digit)."""
     if isinstance(a, bool) or isinstance(b, bool):
@@ -172,14 +181,6 @@ def same(a: Any, b: Any) -> bool:
 def words(kinds: list[str] | tuple[str, ...] | set[str]) -> list[str]:
     """Kinds in the words of the catalog's fields, in the order of the To Check list."""
     return [WORDS[k] for k in KIND_IDS if k in kinds]
-
-
-def kinds_of_words(text: Any) -> list[str]:
-    """The kinds named in a catalog field ("Geometry, White Balance")."""
-    if not isinstance(text, str):
-        return []
-    named = {part.strip().casefold() for part in text.split(",")}
-    return [kind.id for kind in KINDS if kind.word.casefold() in named]
 
 
 # -- the record of one photo --------------------------------------------------------------
@@ -256,8 +257,8 @@ class Record:
 
     def revert_values(self) -> tuple[dict[str, dict[str, Any]], list[str]]:
         """What Revert writes: `{key: {"expect": Safelight's value, "put": the value
-        before}}`; and the settings it cannot put back (too large to have been kept, or
-        missing before and not a list)."""
+        before, "group": the settings put back together}}`; and the settings it cannot
+        put back (too large to have been kept, or missing before and not a list)."""
         values: dict[str, dict[str, Any]] = {}
         cannot: list[str] = []
         for key, now in self.after.items():
@@ -265,11 +266,11 @@ class Record:
                 cannot.append(key)
             elif key in self.added:
                 if key in LIST_KEYS:
-                    values[key] = {"expect": now, "put": []}
+                    values[key] = {"expect": now, "put": [], "group": group_of(key)}
                 elif kind_of(key) is not None:
                     cannot.append(key)  # a detail with no value before does no harm
             elif key in self.before:
-                values[key] = {"expect": now, "put": self.before[key]}
+                values[key] = {"expect": now, "put": self.before[key], "group": group_of(key)}
         return values, sorted(cannot)
 
 
@@ -311,6 +312,19 @@ class ChangeStore:
         except (OSError, TypeError, ValueError):
             LOGGER.exception("Cannot keep Safelight's changes to %s", record.uuid)
 
+    def forget_kind(self, uuids: list[str], kind: str) -> None:
+        """Forgets the values of one kind of change (put back by other means)."""
+        for uuid in uuids:
+            record = self.get(uuid)
+            if record is None:
+                continue
+            for key in [k for k in record.after if group_of(k) == kind]:
+                record.after.pop(key, None)
+                record.before.pop(key, None)
+                if key in record.added:
+                    record.added.remove(key)
+            self.put(record)
+
     def forget(self, uuids: list[str]) -> None:
         for uuid in uuids:
             path = self._path(uuid)
@@ -349,6 +363,8 @@ class ChangeStore:
             for key in set(before) | set(after):
                 if key in _LEGACY_KEYS and after.get(key) is None:
                     continue  # dropped by Lightroom with an older process
+                if key in LIST_KEYS and key not in after:
+                    after = {**after, key: []}  # the last mask deleted: an empty list
                 old, new = before.get(key), after.get(key)
                 if key not in record.after or not same(record.after[key], old):
                     # Safelight's first change to it, or someone changed it since.

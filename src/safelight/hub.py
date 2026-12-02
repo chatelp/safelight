@@ -274,6 +274,7 @@ class Hub:
         self.changes = ChangeStore(changes_path)
         self.changes.prune()
         self._marking: set[asyncio.Task[None]] = set()
+        self._mark_lock = asyncio.Lock()
 
     # -- presence and status ------------------------------------------------------------
 
@@ -457,7 +458,7 @@ class Hub:
         Returns the job's response: finished (succeeded / failed / cancelled), still
         running after wait_s (poll it with get_job), or confirmation_required.
         """
-        params = self._prepare(command, dict(params or {}))
+        params = self._prepare(command, dict(params or {}), client)
         self._clients[client] = time.monotonic()
         refusal = self._refusal(command)
         if refusal is not None:
@@ -511,9 +512,20 @@ class Hub:
             "legacy": LEGACY_LABEL,
         }
 
-    def _prepare(self, command: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _prepare(self, command: str, params: dict[str, Any], client: str) -> dict[str, Any]:
         """Adds what only the hub knows to the commands on Safelight's lists: the colors
-        of the settings, and for Revert the values from before (kept by the hub)."""
+        of the settings, and for Revert the values from before (kept by the hub). A color
+        an AI client gives a photo is recorded as the user's, so that Safelight never
+        takes it for the user's command (its colors are commands, see safelight.tidy)."""
+        fields = params.get("fields")
+        if (
+            command == "metadata.set"
+            and client != APP_CLIENT
+            and isinstance(fields, dict)
+            and "label" in fields
+            and "safelight_label" not in fields
+        ):
+            params["fields"] = {**fields, "safelight_label": "user"}
         if command in ("safelight.state", "safelight.revert"):
             params["labels"] = self._labels()
         if command == "safelight.revert":
@@ -521,8 +533,9 @@ class Hub:
             values: dict[str, Any] = {}
             for uuid_ in uuids:
                 record = self.changes.get(uuid_) if isinstance(uuid_, str) else None
-                if record is not None:
-                    values[uuid_] = record.revert_values()[0]
+                found = record.revert_values()[0] if record is not None else {}
+                if found:  # without any, the plugin says there is nothing to put back
+                    values[uuid_] = found
             params["values"] = values
         return params
 
@@ -766,8 +779,16 @@ class Hub:
         if not isinstance(found, list) or not found:
             return
         if (job.params or {}).get("history_name") == changes.PUT_BACK:
-            # undo_straighten puts the photo back and moves it to To edit by hand itself.
-            self.changes.forget([c.get("uuid") for c in found if isinstance(c, dict)])
+            # undo_straighten puts the geometry back and moves the photo to To edit by
+            # hand itself; Safelight's other changes stay to check.
+            self.changes.forget_kind(
+                [
+                    c["uuid"]
+                    for c in found
+                    if isinstance(c, dict) and isinstance(c.get("uuid"), str)
+                ],
+                "geometry",
+            )
             return
         records = {
             r.uuid: r
@@ -784,10 +805,23 @@ class Hub:
             touched = {kind for key in keys if (kind := changes.kind_of(key))}
             if job.command == "develop.apply_preset":
                 touched.add("preset")
-            add = tuple(changes.words(now & enabled))
+            # Only the kinds this edit changed: a kind moved to To edit by hand stays there.
+            add = tuple(changes.words(touched & now & enabled))
             remove = tuple(changes.words(touched - now))
             if add or remove:
                 groups.setdefault((add, remove), []).append(record.uuid)
+        # Photos past the plugin's limit for values (1,000 per edit): changed the same way,
+        # so they get the kinds the others got, without values for Revert.
+        limited = (values or {}).get("changes_limited")
+        uuids = (job.params or {}).get("uuids")
+        if isinstance(limited, int) and limited > 0 and isinstance(uuids, list):
+            seen = {c.get("uuid") for c in found if isinstance(c, dict)}
+            seen |= {u for u in result.get("validated") or [] if isinstance(u, str)}
+            seen |= {f.get("uuid") for f in result.get("failures") or [] if isinstance(f, dict)}
+            kinds = sorted({word for add, _ in groups for word in add})
+            rest = [u for u in uuids if isinstance(u, str) and u not in seen]
+            if kinds and rest:
+                groups.setdefault((tuple(kinds), ()), []).extend(rest)
         for (add, remove), uuids in groups.items():
             params = {"uuids": uuids, "action": "check", "labels": self._labels()}
             if add:
@@ -806,7 +840,9 @@ class Hub:
         task.add_done_callback(self._marking.discard)
 
     async def _run_mark(self, params: dict[str, Any]) -> None:
-        outcome = await self._internal("safelight.state", params)
+        # One after the other, in the order of the edits (an add then a remove must not swap).
+        async with self._mark_lock:
+            outcome = await self._internal("safelight.state", params)
         if outcome is not None and outcome.get("state") != JobState.SUCCEEDED:
             LOGGER.warning("Safelight's To check list: %s", outcome.get("error"))
 
