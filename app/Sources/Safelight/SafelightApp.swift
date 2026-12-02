@@ -17,7 +17,11 @@ struct SafelightApp: App {
             exit(0)
         }
         if let index = arguments.firstIndex(of: "--render-preferences"), index + 1 < arguments.count {
-            PreviewRenderer.render(to: URL(fileURLWithPath: arguments[index + 1]), preferences: true)
+            PreviewRenderer.render(to: URL(fileURLWithPath: arguments[index + 1]), preferences: .general)
+            exit(0)
+        }
+        if let index = arguments.firstIndex(of: "--render-to-check"), index + 1 < arguments.count {
+            PreviewRenderer.render(to: URL(fileURLWithPath: arguments[index + 1]), preferences: .toCheck)
             exit(0)
         }
         // `Safelight --sample-window` opens the main window with sample data and prints its
@@ -118,16 +122,16 @@ enum PreviewRenderer {
         return (status, events.reversed())
     }
 
-    static func render(to url: URL, preferences: Bool = false) {
+    static func render(to url: URL, preferences: PreferencesView.Tab? = nil) {
         let model = AppModel(preview: sample)
         let view = HStack(alignment: .top, spacing: 0) {
             Group {
-                if preferences { PreferencesView(model: model) } else { StatusView(model: model) }
+                if let preferences { PreferencesView(model: model, only: preferences) } else { StatusView(model: model) }
             }
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .light)
             Group {
-                if preferences { PreferencesView(model: model) } else { StatusView(model: model) }
+                if let preferences { PreferencesView(model: model, only: preferences) } else { StatusView(model: model) }
             }
             .background(Color(red: 0.16, green: 0.17, blue: 0.19))
             .environment(\.colorScheme, .dark)
@@ -152,8 +156,8 @@ enum PreviewRenderer {
          "jobs": {"queued": 0, "running": 1},
          "clients": [{"name": "claude-ai", "last_seen_s_ago": 12}, {"name": "claude-code", "last_seen_s_ago": 300}],
          "settings": {"confirm_threshold": 50, "read_only": false, "change_label": "purple", "snapshots": false,
-                      "by_hand_label": "yellow", "validated_label": "none",
-                      "collections": {"set": "Safelight", "to_check": "To check", "by_hand": "To straighten by hand", "validated": "Validated"},
+                      "by_hand_label": "yellow", "validated_label": "none", "to_check": ["geometry", "white_balance", "exposure", "profile", "preset", "masks", "remove"], "to_check_exposure": 0.5,
+                      "collections": {"set": "Safelight", "to_check": "To check", "by_hand": "To edit by hand", "validated": "Validated"},
                       "lens_names": [{"lightroom": "DT 17mm F4 SAM", "real": "Canon TS-E 17mm f/4L"}]},
          "approvals": [{"id": "a1", "command": "develop.apply", "client": "claude-ai",
                         "summary": "Change develop settings on 312 photos",

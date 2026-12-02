@@ -22,6 +22,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from . import __version__, knowledge, straighten_store
+from . import changes as changes_module
 from .analysis import findings, groups, measure, summarize, top_of_stacks
 from .contact_sheet import SheetPhoto, render
 from .hub_client import HubClient, HubUnavailable
@@ -1351,8 +1352,8 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         transform with edit_develop. Each photo gets back the transform, Upright and crop it
         had before Safelight first straightened it, and its Geometry field becomes "To
         straighten by hand" (or "Corrected by you" again if it said so before), so
-        straighten_photos leaves it alone; it goes to the app's list of photos to check and
-        gets the user's color for photos to straighten by hand (a color of the user's is
+        straighten_photos leaves it alone; it leaves Safelight's To check list for To edit
+        by hand and gets the user's color for that list (a color of the user's is
         kept). A photo whose correction was taken off by hand is put back
         too, unless it was changed further (re-cropped...): then only its field changes.
         Photos not straightened by Safelight, validated by the user, re-cropped or corrected
@@ -1413,7 +1414,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         notes = [
             'their Geometry field now says "To straighten by hand" (or "Corrected by you" '
             "when it said so before): straighten_photos leaves them alone, and they are in "
-            "the app's list of photos to check",
+            "Safelight's To edit by hand list (Geometry)",
             "they get the user's color for photos to straighten by hand, unless their "
             "color is the user's own",
         ]
@@ -1440,7 +1441,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
             {
                 "uuids": ids,
                 "settings": {"PerspectiveUpright": 0},
-                "history_name": "Safelight: Put back",
+                "history_name": changes_module.PUT_BACK,
             },
             confirmation_token,
         )
@@ -1483,7 +1484,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
                     params = {
                         "uuids": [photo_id],
                         "settings": geometry,
-                        "history_name": "Safelight: Put back",
+                        "history_name": changes_module.PUT_BACK,
                     }
                     error = await run_one("develop.apply", params)
                     if error:
@@ -1493,13 +1494,25 @@ def build_server(client: HubClient | None = None) -> MCPServer:
                         continue
                 else:
                     field = mark_only[photo_id][0]
-                # By hand: the user's color for it; their own correction back: no color.
-                color = preferences.by_hand_label if field == "by_hand" else "none"
-                fields = {
-                    "geometry_by": field,
-                    **label_fields(by_id[photo_id], color, preferences)[0],
-                }
-                error = await run_one("metadata.set", {"uuids": [photo_id], "fields": fields})
+                # By hand: To edit by hand, which sets the Geometry field and the color;
+                # their own correction back: out of To check, and their Geometry field.
+                if field == "by_hand":
+                    error = await run_one(
+                        "safelight.state",
+                        {"uuids": [photo_id], "action": "to_edit", "add": ["Geometry"]},
+                    )
+                    if not error and by_id[photo_id].get("geometry_by") != "safelight":
+                        error = await run_one(
+                            "metadata.set",
+                            {"uuids": [photo_id], "fields": {"geometry_by": "by_hand"}},
+                        )
+                else:
+                    error = await run_one(
+                        "metadata.set", {"uuids": [photo_id], "fields": {"geometry_by": field}}
+                    ) or await run_one(
+                        "safelight.state",
+                        {"uuids": [photo_id], "action": "check", "remove": ["Geometry"]},
+                    )
                 if error:
                     not_done.append(
                         {
@@ -1643,8 +1656,8 @@ def build_server(client: HubClient | None = None) -> MCPServer:
             "settings": settings,
             "relative": relative,
         }
-        if history_name:
-            params["history_name"] = history_name
+        if history_name and not history_name.strip().startswith(changes_module.PUT_BACK):
+            params["history_name"] = history_name  # Safelight's own put back is not for clients
         return await runner.change(ctx, "develop.apply", params, confirmation_token)
 
     @server.tool(annotations=CHANGES_ONCE)

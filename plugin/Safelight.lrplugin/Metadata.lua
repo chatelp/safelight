@@ -1,6 +1,8 @@
 -- Metadata and keyword commands.
+local LrPrefs = import "LrPrefs"
 local LrTasks = import "LrTasks"
 local Batch = require "Batch"
+local Logger = require "Logger"
 local Photos = require "Photos"
 local Result = require "Result"
 
@@ -189,14 +191,275 @@ function Metadata.set(params, job)
     return result
 end
 
--- safelight.tidy {validated_label, legacy_label, check?}: photos the user validated lose
--- the color Safelight gave them (or get `validated_label`), and Safelight forgets it; a
--- color the user changed since is left alone, and recorded as the user's ("user").
--- Photos marked before Safelight recorded its colors count as Safelight's when they have
--- its Geometry field and `legacy_label`. `check`: photo ids, of which the validated ones
--- are returned (for the app's list of photos to check).
-local COLORS = { red = true, yellow = true, green = true, blue = true, purple = true, none = true }
+-- -- Safelight's lists: To check and To edit by hand ------------------------------------
+-- A photo's To check field names the kinds of change Safelight made that the user checks
+-- ("Geometry, White Balance"); its To edit by hand field, the corrections the user makes
+-- (after a Revert, or when Safelight left them to the user). The smart collections and
+-- the app's lists follow these fields, and Safelight's color shows them: the To check
+-- color while there is something to check, else the To edit by hand color while there is
+-- something to edit, else none. A color the user gave a photo is never changed.
 
+local COLORS = { red = true, yellow = true, green = true, blue = true, purple = true, none = true }
+-- In the order of the To Check list in Settings (src/safelight/changes.py, KINDS).
+local KIND_ORDER = { "Geometry", "White Balance", "Exposure", "Profile", "Preset", "Masks",
+    "Remove", "Tone", "Color", "Detail" }
+
+local function trim(text)
+    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- The words of a list field ("Geometry, White Balance"), each once.
+local function wordsOf(text)
+    local out, seen = {}, {}
+    if type(text) ~= "string" then
+        return out
+    end
+    for part in text:gmatch("[^,]+") do
+        local word = trim(part)
+        if word ~= "" and not seen[word:lower()] then
+            seen[word:lower()] = true
+            out[#out + 1] = word
+        end
+    end
+    return out
+end
+
+local function hasWord(list, word)
+    for _, each in ipairs(list or {}) do
+        if type(each) == "string" and each:lower() == word:lower() then
+            return true
+        end
+    end
+    return false
+end
+
+local function rank(word)
+    for index, kind in ipairs(KIND_ORDER) do
+        if kind:lower() == word:lower() then
+            return index
+        end
+    end
+    return #KIND_ORDER + 1
+end
+
+-- The field's words without `remove`, with `add`, in the order of the To Check list;
+-- nil when none is left.
+local function changedWords(current, add, remove)
+    local list = {}
+    for _, word in ipairs(wordsOf(current)) do
+        if not hasWord(remove, word) then
+            list[#list + 1] = word
+        end
+    end
+    for _, word in ipairs(add or {}) do
+        if type(word) == "string" and trim(word) ~= "" and not hasWord(list, word) then
+            list[#list + 1] = trim(word)
+        end
+    end
+    local order = {}
+    for index, word in ipairs(list) do
+        order[word] = rank(word) * 1000 + index
+    end
+    table.sort(list, function(a, b)
+        return order[a] < order[b]
+    end)
+    return #list > 0 and table.concat(list, ", ") or nil
+end
+
+local function labelOf(photo)
+    local label = photo:getRawMetadata("colorNameForLabel")
+    if label == nil or label == "" or label == "gray" then
+        return "none" -- Lightroom reports "gray" for no label
+    end
+    return label
+end
+
+local OWN = { "geometry", "validated", "safelightLabel", "toCheck", "toEdit" }
+
+-- Safelight's fields of one photo (a field Lightroom does not know yet reads as nil).
+local function readOwn(photo)
+    local own = {}
+    for _, name in ipairs(OWN) do
+        local ok, value = LrTasks.pcall(function()
+            return photo:getPropertyForPlugin(_PLUGIN, name)
+        end)
+        own[name] = ok and value ~= "" and value or nil
+    end
+    return own
+end
+
+-- Whether the photo's color is one Safelight gave it (or it has none). Photos marked
+-- before Safelight recorded its colors count when they have `legacy` and its Geometry field.
+local function isSafelightColor(own, label, legacy)
+    if label == "none" then
+        return true
+    end
+    if own.safelightLabel == "user" then
+        return false
+    end
+    if own.safelightLabel then
+        return label == own.safelightLabel
+    end
+    return legacy ~= nil and legacy ~= "none" and label == legacy
+        and (own.geometry == "safelight" or own.geometry == "by_hand")
+end
+
+-- Gives the photo the color of its lists, unless its color is the user's (then recorded
+-- as the user's). In a write gate. Returns the photo's color then.
+local function recolor(photo, own, labels)
+    local label = labelOf(photo)
+    if not isSafelightColor(own, label, labels.legacy) then
+        if own.safelightLabel ~= "user" then
+            photo:setPropertyForPlugin(_PLUGIN, "safelightLabel", "user")
+            own.safelightLabel = "user"
+        end
+        return label
+    end
+    if own.validated == "yes" then
+        return label -- safelight.tidy takes Safelight's color off validated photos
+    end
+    local want = "none"
+    if own.toCheck then
+        want = labels.to_check
+    elseif own.toEdit then
+        want = labels.to_edit
+    end
+    if want ~= label then
+        photo:setRawMetadata("colorNameForLabel", want)
+    end
+    local record = want ~= "none" and want or nil
+    if own.safelightLabel ~= record then
+        photo:setPropertyForPlugin(_PLUGIN, "safelightLabel", record)
+        own.safelightLabel = record
+    end
+    return want
+end
+
+-- Changes one photo's lists, in a write gate. `change`: add_check, remove_check,
+-- add_edit, remove_edit (lists of words), geometry = {from, to} for the Geometry field.
+local function setState(photo, own, change, labels)
+    local check = changedWords(own.toCheck, change.add_check, change.remove_check)
+    local edit = changedWords(own.toEdit, change.add_edit, change.remove_edit)
+    if check ~= own.toCheck then
+        photo:setPropertyForPlugin(_PLUGIN, "toCheck", check)
+    end
+    if edit ~= own.toEdit then
+        photo:setPropertyForPlugin(_PLUGIN, "toEdit", edit)
+    end
+    if change.geometry and own.geometry == change.geometry.from then
+        photo:setPropertyForPlugin(_PLUGIN, "geometry", change.geometry.to)
+        own.geometry = change.geometry.to
+    end
+    own.toCheck, own.toEdit = check, edit
+    return recolor(photo, own, labels)
+end
+
+-- What a To check field's words become in the To edit by hand field, and back.
+local function toEditChange(words)
+    return {
+        remove_check = words,
+        add_edit = words,
+        geometry = hasWord(words, "Geometry") and { from = "safelight", to = "by_hand" } or nil,
+    }
+end
+
+local function doneChange(words)
+    return {
+        remove_edit = words,
+        geometry = hasWord(words, "Geometry") and { from = "by_hand", to = "user" } or nil,
+    }
+end
+
+local function checkLabels(labels)
+    if type(labels) ~= "table" then
+        error("labels are required")
+    end
+    for _, key in ipairs({ "to_check", "to_edit" }) do
+        if not COLORS[labels[key]] then
+            error("labels." .. key .. " must be a color or none")
+        end
+    end
+    if labels.legacy ~= nil and not COLORS[labels.legacy] then
+        error("labels.legacy must be a color or none")
+    end
+    return labels
+end
+
+-- A list of words; nil when absent ("all" for to_edit and done).
+local function wordList(value, name)
+    if value == nil then
+        return nil
+    end
+    if type(value) ~= "table" then
+        error(name .. " must be a list of words")
+    end
+    for _, word in ipairs(value) do
+        if type(word) ~= "string" then
+            error(name .. " must be a list of words")
+        end
+    end
+    return value
+end
+
+Metadata.readOwn = readOwn
+Metadata.setState = setState
+Metadata.checkLabels = checkLabels
+Metadata.toEditChange = toEditChange
+Metadata.wordsOf = wordsOf
+
+local ACTIONS = {
+    check = "Safelight: To Check",
+    to_edit = "Safelight: To Edit by Hand",
+    done = "Safelight: Mark as Done",
+}
+
+-- safelight.state {uuids|target, action, add?, remove?, labels, dry_run?}: changes
+-- Safelight's lists. "check": `add` and `remove` the kinds in To check (the hub, after an
+-- AI client's edit); "to_edit": moves the kinds `add` (all when absent) from To check to
+-- To edit by hand; "done" (Mark as Done): takes the corrections `remove` (all when
+-- absent) out of To edit by hand. Develop settings are not changed.
+function Metadata.state(params, job)
+    local name = ACTIONS[params.action]
+    if not name then
+        error("action must be check, to_edit or done")
+    end
+    local labels = checkLabels(params.labels)
+    local add, remove = wordList(params.add, "add"), wordList(params.remove, "remove")
+    local photos, missing = Photos.resolve(params)
+    if params.dry_run then
+        local verb = params.action == "done" and "Mark " .. #photos .. " photos as done"
+            or "Change Safelight's lists for " .. #photos .. " photos"
+        return Batch.plan(photos, verb, missing)
+    end
+    local result = Batch.write(name, photos, job, function(photo)
+        local own = readOwn(photo)
+        local change
+        if params.action == "check" then
+            change = { add_check = add, remove_check = remove }
+        elseif params.action == "to_edit" then
+            change = toEditChange(add or wordsOf(own.toCheck))
+        else
+            change = doneChange(remove or wordsOf(own.toEdit))
+        end
+        setState(photo, own, change, labels)
+    end)
+    result.missing = missing
+    if result.cancelled then
+        return Result.stoppedBatch(result)
+    end
+    return result
+end
+
+-- safelight.tidy {validated_label, legacy_label, labels?, check?}: keeps Safelight's
+-- colors and lists true to what the user did.
+--   * Validated photos lose the color Safelight gave them (or get `validated_label`) and
+--     leave its lists; a color the user changed since is left alone and recorded as the
+--     user's ("user").
+--   * With `labels`, Safelight's colors are also commands (only on photos in its lists):
+--     taking the To check color off validates the photo; giving it the To edit by hand
+--     color moves it there; taking that color off marks it as done.
+--   * Once per catalog, photos straightened before the lists existed join them.
+-- `check`: photo ids, of which the validated ones are returned (the app's list).
 local function photosWith(catalog, field)
     local ok, found = LrTasks.pcall(function()
         return catalog:findPhotosWithProperty(_PLUGIN.id, field)
@@ -204,13 +467,38 @@ local function photosWith(catalog, field)
     return ok and found or {}
 end
 
+local function batchOwn(catalog, photos, fields)
+    local ok, values = LrTasks.pcall(function()
+        return catalog:batchGetPropertyForPlugin(photos, _PLUGIN.id, fields)
+    end)
+    return ok and values or {}
+end
+
+local function migrated(catalog)
+    local all = LrPrefs.prefsForPlugin().listsMigrated or {}
+    return all[catalog:getPath()] == true
+end
+
+local function setMigrated(catalog)
+    local prefs = LrPrefs.prefsForPlugin()
+    local all = prefs.listsMigrated or {}
+    all[catalog:getPath()] = true
+    prefs.listsMigrated = all
+end
+
 function Metadata.tidy(params)
     if not COLORS[params.validated_label] or not COLORS[params.legacy_label] then
         error("validated_label and legacy_label must be colors or none")
     end
+    local labels
+    if params.labels ~= nil then
+        labels = checkLabels(params.labels)
+    end
     local catalog = Photos.catalog()
+    local migrate = labels ~= nil and not migrated(catalog)
+    local fields = { "safelightLabel", "validated", "toCheck", "toEdit", "geometry" }
     local found, seen = {}, {}
-    for _, field in ipairs({ "safelightLabel", "validated" }) do
+    for _, field in ipairs(fields) do
         for _, photo in ipairs(photosWith(catalog, field)) do
             if not seen[photo] then
                 seen[photo] = true
@@ -218,45 +506,129 @@ function Metadata.tidy(params)
             end
         end
     end
-    local changes = {}
+    local plans = {}
     if #found > 0 then
-        local okOwn, own = LrTasks.pcall(function()
-            return catalog:batchGetPropertyForPlugin(found, _PLUGIN.id,
-                { "validated", "geometry", "safelightLabel" })
-        end)
-        own = okOwn and own or {}
+        local own = batchOwn(catalog, found, { "validated", "geometry", "safelightLabel" })
+        local lists = batchOwn(catalog, found, { "toCheck", "toEdit" })
         local raw = catalog:batchGetRawMetadata(found, { "colorNameForLabel" }) or {}
         for _, photo in ipairs(found) do
-            local fields = own[photo] or {}
+            local values = own[photo] or {}
+            local list = lists[photo] or {}
+            local toCheck = list.toCheck ~= "" and list.toCheck or nil
+            local toEdit = list.toEdit ~= "" and list.toEdit or nil
             local label = (raw[photo] or {}).colorNameForLabel
-            local mine = fields.safelightLabel
-            if not mine and (fields.geometry == "safelight" or fields.geometry == "by_hand") then
+            if label == nil or label == "" or label == "gray" then
+                label = "none"
+            end
+            local record = values.safelightLabel
+            local mine = record
+            if not mine and (values.geometry == "safelight" or values.geometry == "by_hand") then
                 mine = params.legacy_label ~= "none" and params.legacy_label or nil
                 if label ~= mine then
                     mine = nil -- not a color Safelight gave
                 end
             end
-            if fields.safelightLabel == "user" then
-                mine = nil -- the user's color
-            elseif fields.safelightLabel and label ~= fields.safelightLabel then
-                changes[#changes + 1] = { photo = photo, record = "user" }
-            elseif mine and fields.validated == "yes" then
-                changes[#changes + 1] = { photo = photo, color = mine }
+            if values.validated == "yes" then
+                if record == "user" then
+                    mine = nil -- the user's color
+                elseif record and label ~= record then
+                    plans[#plans + 1] = { photo = photo, record = "user" }
+                elseif mine then
+                    plans[#plans + 1] = { photo = photo, color = mine }
+                end
+                if toCheck or toEdit then
+                    plans[#plans + 1] = { photo = photo, clear = true }
+                end
+            elseif record and record ~= "user" and label ~= record then
+                local command
+                if labels and record == labels.to_check and toCheck and label == "none" then
+                    command = "validated"
+                elseif labels and record == labels.to_check and toCheck and label == labels.to_edit then
+                    command = "to_edit"
+                elseif labels and record == labels.to_edit and toEdit and not toCheck and label == "none" then
+                    command = "done"
+                end
+                if command then
+                    plans[#plans + 1] = { photo = photo, command = command, label = label }
+                else
+                    plans[#plans + 1] = { photo = photo, record = "user" }
+                end
+            end
+            -- A Geometry field set to To straighten by hand (in the Metadata panel, or by an
+            -- AI client) puts Geometry in To edit by hand. Once per catalog, photos
+            -- straightened before the lists join To check. Only list fields are written:
+            -- the photo's color stays as it is.
+            if values.validated ~= "yes" then
+                if values.geometry == "by_hand" and not hasWord(wordsOf(toEdit), "Geometry") then
+                    plans[#plans + 1] = { photo = photo, geometry = "by_hand" }
+                elseif migrate and values.geometry == "safelight" and not toCheck then
+                    plans[#plans + 1] = { photo = photo, migrate = true }
+                end
             end
         end
     end
-    local changed = {}
-    if #changes > 0 then
+    local changed, cleared, migratedCount = {}, {}, 0
+    local withLegacy = labels and { to_check = labels.to_check, to_edit = labels.to_edit,
+        legacy = params.legacy_label }
+    local commands = { validated = {}, to_edit = {}, done = {} }
+    local commanded = {}
+    -- In the write gate; checked again there: the user may have changed it meanwhile.
+    local function apply(plan)
+        local photo = plan.photo
+        if plan.color then
+            if labelOf(photo) == plan.color then
+                photo:setRawMetadata("colorNameForLabel", params.validated_label)
+                changed[#changed + 1] = Photos.uuid(photo)
+            end
+            photo:setPropertyForPlugin(_PLUGIN, "safelightLabel", nil)
+        elseif plan.record then
+            photo:setPropertyForPlugin(_PLUGIN, "safelightLabel", plan.record)
+        elseif plan.clear then
+            photo:setPropertyForPlugin(_PLUGIN, "toCheck", nil)
+            photo:setPropertyForPlugin(_PLUGIN, "toEdit", nil)
+            cleared[#cleared + 1] = Photos.uuid(photo)
+        elseif plan.migrate then
+            photo:setPropertyForPlugin(_PLUGIN, "toCheck", "Geometry")
+            migratedCount = migratedCount + 1
+        elseif plan.geometry == "by_hand" then
+            local own = readOwn(photo)
+            -- Not after a color command on the same photo in this run (validated, done).
+            if own.geometry == "by_hand" and own.validated ~= "yes" and not commanded[photo] then
+                photo:setPropertyForPlugin(_PLUGIN, "toEdit", changedWords(own.toEdit, { "Geometry" }))
+            end
+        elseif plan.command and labelOf(photo) == plan.label then
+            local own = readOwn(photo)
+            if plan.command == "validated" then
+                photo:setPropertyForPlugin(_PLUGIN, "validated", "yes")
+                photo:setPropertyForPlugin(_PLUGIN, "toCheck", nil)
+                photo:setPropertyForPlugin(_PLUGIN, "toEdit", nil)
+                -- Any color the user gives it from now on is theirs.
+                photo:setPropertyForPlugin(_PLUGIN, "safelightLabel", "user")
+            else
+                -- The color the user set is Safelight's: the photo's lists follow it.
+                own.safelightLabel = plan.label ~= "none" and plan.label or nil
+                photo:setPropertyForPlugin(_PLUGIN, "safelightLabel", own.safelightLabel)
+                local change = plan.command == "to_edit" and toEditChange(wordsOf(own.toCheck))
+                    or doneChange(wordsOf(own.toEdit))
+                setState(photo, own, change, withLegacy)
+            end
+            local list = commands[plan.command]
+            list[#list + 1] = Photos.uuid(photo)
+            commanded[photo] = true
+        end
+    end
+    if #plans > 0 then
         Batch.writeOnce("Safelight: Validated", function()
-            for _, change in ipairs(changes) do
-                -- Checked again in the gate: the user may have changed it meanwhile.
-                if change.color and change.photo:getRawMetadata("colorNameForLabel") == change.color then
-                    change.photo:setRawMetadata("colorNameForLabel", params.validated_label)
-                    changed[#changed + 1] = Photos.uuid(change.photo)
+            for _, plan in ipairs(plans) do
+                local ok, err = LrTasks.pcall(apply, plan)
+                if not ok then -- one photo's error does not stop the others
+                    Logger.error("safelight.tidy: " .. tostring(err))
                 end
-                change.photo:setPropertyForPlugin(_PLUGIN, "safelightLabel", change.record)
             end
         end)
+    end
+    if migrate then
+        setMigrated(catalog)
     end
     local validated = {}
     for _, uuid in ipairs(type(params.check) == "table" and params.check or {}) do
@@ -265,7 +637,8 @@ function Metadata.tidy(params)
             validated[#validated + 1] = tostring(uuid)
         end
     end
-    return { changed = changed, validated = validated }
+    return { changed = changed, validated = validated, cleared = cleared, commands = commands,
+        migrated = migratedCount }
 end
 
 -- -- Keywords ----------------------------------------------------------------------------

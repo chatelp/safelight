@@ -500,7 +500,15 @@ async def test_undo_straighten_respects_what_happened_since(safelight_home, monk
             raise CommandError("COMMAND_FAILED", "Lightroom is busy")
         return await real_set(self, params, progress)
 
+    real_state = FakeCatalog.state
+
+    async def flaky_state(self, params, progress):  # sets the Geometry field too
+        if refuse["on"] and not params.get("dry_run"):
+            raise CommandError("COMMAND_FAILED", "Lightroom is busy")
+        return await real_state(self, params, progress)
+
     monkeypatch.setattr(FakeCatalog, "metadata_set", flaky_set)
+    monkeypatch.setattr(FakeCatalog, "state", flaky_state)
     async with (
         lightroom(safelight_home) as (catalog, _),
         Client(build_server(HubClient(safelight_home))) as mcp,
@@ -600,9 +608,10 @@ async def test_a_color_of_the_user_s_is_never_taken(safelight_home, monkeypatch)
         legacy.update(safelight_label=None)  # an older Safelight's purple
         await mcp.call_tool("undo_straighten", {"photo_ids": ["FAKE-0001"]})
         assert yellow["label"] == "yellow" and yellow["safelight_label"] == "user"
-        cleared["label"] = None  # the user takes the color off...
-        assert await _until(lambda: cleared["safelight_label"] == "user")  # ...it is noted
-        cleared.update(label="purple", validated=True)  # ...and later gives purple again
+        cleared["label"] = None  # the user takes Safelight's purple off: validated...
+        assert await _until(lambda: cleared["validated"] is True)
+        assert cleared["safelight_label"] == "user" and cleared["to_check"] is None
+        cleared.update(label="purple")  # ...and later gives purple again
         legacy["validated"] = True
         assert await _until(lambda: legacy["label"] is None)  # Safelight's old purple goes
         assert cleared["label"] == "purple"  # the user's purple stays
@@ -614,7 +623,7 @@ async def test_safelight_collections_follow_the_settings(safelight_home):
         assert catalog.safelight_set == {
             "set": "Safelight",
             "to_check": "To check",
-            "by_hand": "To straighten by hand",
+            "by_hand": "To edit by hand",
             "validated": "Validated",
         }
         await client.settings({"collections": {"to_check": "À vérifier"}})
@@ -991,10 +1000,10 @@ async def test_the_app_lists_photos_by_state_and_shows_them_even_in_read_only_mo
 ):
     async with lightroom(safelight_home, read_only=True) as (catalog, client):
         ids = list(catalog.photos)
-        catalog.photos[ids[0]]["geometry_by"] = "safelight"
-        catalog.photos[ids[1]]["geometry_by"] = "safelight"
+        catalog.photos[ids[0]]["to_check"] = "Geometry"
+        catalog.photos[ids[1]]["to_check"] = "White Balance"
         catalog.photos[ids[1]]["validated"] = True
-        catalog.photos[ids[2]]["geometry_by"] = "by_hand"
+        catalog.photos[ids[2]]["to_edit"] = "Geometry"
 
         async def state(name, **page):
             response = await client.run("safelight.photos", {"state": name, **page}, client=APP)

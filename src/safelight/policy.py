@@ -81,6 +81,9 @@ DEFAULT_POLICIES: dict[str, CommandPolicy] = {
     # Run by the hub itself: Safelight's own collections, and the colors of validated photos.
     "safelight.collections": SINGLE,
     "safelight.tidy": SINGLE,
+    # Safelight's lists (To check, To edit by hand), and Revert, from the app or the hub.
+    "safelight.state": BULK,
+    "safelight.revert": BULK,
     "snapshots.delete": DESTRUCTIVE,
     "masks.delete": DESTRUCTIVE,
     # Development commands understood by safelight.devtools.fake_plugin.
@@ -108,6 +111,7 @@ EDITING_COMMANDS = frozenset(
         "masks.invert",
         "masks.delete",
         "photos.rotate",
+        "safelight.revert",
     }
 )
 VALIDATED_ERROR = "VALIDATED: the user validated this photo, so Safelight does not change its edits"
