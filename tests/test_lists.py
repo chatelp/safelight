@@ -284,23 +284,31 @@ async def test_revert_puts_back_a_kind_only_when_the_user_left_it_alone(safeligh
 
 async def test_the_geometry_field_and_the_lists_say_the_same(safelight_home, monkeypatch):
     monkeypatch.setattr(hub_module, "UPKEEP_EVERY_S", 0.1)
-    async with lightroom(safelight_home) as (catalog, _):
+    async with lightroom(safelight_home) as (catalog, client):
         a = next(iter(catalog.photos))
         photo = catalog.photos[a]
         assert await _until(lambda: catalog.lists_migrated)
         photo["geometry_by"] = "by_hand"  # set in Lightroom's Metadata panel
         assert await _until(lambda: photo["to_edit"] == "Geometry")
-        photo["geometry_by"] = "user"  # Corrected by you
-        assert await _until(lambda: photo["to_edit"] is None)
+        # Corrected by you is a fact, not a command: a new change by Safelight is checked.
+        photo.update(geometry_by="user", to_edit=None)
+        await client.run(
+            "develop.apply", {"uuids": [a], "settings": {"CropAngle": 2}}, client="cursor"
+        )
+        assert await _marked(catalog, a, "Geometry")
+        await _until(lambda: False, 0.4)
+        assert photo["to_check"] == "Geometry"
 
 
 def test_photos_past_the_limit_for_values_are_marked_like_the_others():
     hub = hub_module.Hub()
     marked = []
     hub._mark = marked.append
-    job = hub_module.Job(
-        id="j", command="develop.apply", params={"uuids": ["A", "B", "C"]}, client="cursor"
-    )
-    change = {"uuid": "A", "before": {"Temperature": 5500}, "after": {"Temperature": 4000}}
+    ids = [f"P{i:04d}" for i in range(1002)]
+    job = hub_module.Job(id="j", command="develop.apply", params={"uuids": ids}, client="cursor")
+    change = {"uuid": "P0000", "before": {"Temperature": 5500}, "after": {"Temperature": 4000}}
     hub._after_edit(job, {"failures": []}, {"changes": [change], "changes_limited": 2})
-    assert [(m["uuids"], m["add"]) for m in marked] == [(["A", "B", "C"], ["White Balance"])]
+    # The first photo changed; the next 999 had their values read and did not change.
+    assert [(m["uuids"], m["add"]) for m in marked] == [
+        (["P0000", "P1000", "P1001"], ["White Balance"])
+    ]

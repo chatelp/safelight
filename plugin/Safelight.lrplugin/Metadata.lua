@@ -385,9 +385,9 @@ local function checkLabels(labels)
     return labels
 end
 
--- A list of words; nil when absent or empty ("all" for to_edit and done).
+-- A list of words; nil when absent ("all" for to_edit and done).
 local function wordList(value, name)
-    if value == nil or (type(value) == "table" and next(value) == nil) then
+    if value == nil then
         return nil
     end
     if type(value) ~= "table" then
@@ -554,18 +554,13 @@ function Metadata.tidy(params)
                     plans[#plans + 1] = { photo = photo, record = "user" }
                 end
             end
-            -- The Geometry field and the lists say the same: To straighten by hand (set in
-            -- the Metadata panel, or by an AI client) puts Geometry in To edit by hand,
-            -- Corrected by you takes it out of both lists. Once per catalog, photos
-            -- straightened before the lists join To check. Only list fields are written
-            -- when a photo joins a list: its color stays as it is.
+            -- A Geometry field set to To straighten by hand (in the Metadata panel, or by an
+            -- AI client) puts Geometry in To edit by hand. Once per catalog, photos
+            -- straightened before the lists join To check. Only list fields are written:
+            -- the photo's color stays as it is.
             if values.validated ~= "yes" then
-                local editWords = wordsOf(toEdit)
-                if values.geometry == "by_hand" and not hasWord(editWords, "Geometry") then
+                if values.geometry == "by_hand" and not hasWord(wordsOf(toEdit), "Geometry") then
                     plans[#plans + 1] = { photo = photo, geometry = "by_hand" }
-                elseif values.geometry == "user"
-                    and (hasWord(editWords, "Geometry") or hasWord(wordsOf(toCheck), "Geometry")) then
-                    plans[#plans + 1] = { photo = photo, geometry = "user" }
                 elseif migrate and values.geometry == "safelight" and not toCheck then
                     plans[#plans + 1] = { photo = photo, migrate = true }
                 end
@@ -576,6 +571,7 @@ function Metadata.tidy(params)
     local withLegacy = labels and { to_check = labels.to_check, to_edit = labels.to_edit,
         legacy = params.legacy_label }
     local commands = { validated = {}, to_edit = {}, done = {} }
+    local commanded = {}
     -- In the write gate; checked again there: the user may have changed it meanwhile.
     local function apply(plan)
         local photo = plan.photo
@@ -596,14 +592,9 @@ function Metadata.tidy(params)
             migratedCount = migratedCount + 1
         elseif plan.geometry == "by_hand" then
             local own = readOwn(photo)
-            if own.geometry == "by_hand" then
+            -- Not after a color command on the same photo in this run (validated, done).
+            if own.geometry == "by_hand" and own.validated ~= "yes" and not commanded[photo] then
                 photo:setPropertyForPlugin(_PLUGIN, "toEdit", changedWords(own.toEdit, { "Geometry" }))
-            end
-        elseif plan.geometry == "user" and labels then
-            local own = readOwn(photo)
-            if own.geometry == "user" then
-                setState(photo, own, { remove_check = { "Geometry" }, remove_edit = { "Geometry" } },
-                    withLegacy)
             end
         elseif plan.command and labelOf(photo) == plan.label then
             local own = readOwn(photo)
@@ -623,6 +614,7 @@ function Metadata.tidy(params)
             end
             local list = commands[plan.command]
             list[#list + 1] = Photos.uuid(photo)
+            commanded[photo] = true
         end
     end
     if #plans > 0 then

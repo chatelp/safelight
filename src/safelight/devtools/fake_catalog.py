@@ -620,9 +620,15 @@ class FakeCatalog:
             if action == "check":
                 change = {"add_check": params.get("add"), "remove_check": params.get("remove")}
             elif action == "to_edit":
-                change = self._to_edit_change(params.get("add") or self._words(photo["to_check"]))
+                add = params.get("add")
+                change = self._to_edit_change(
+                    add if add is not None else self._words(photo["to_check"])
+                )
             else:
-                change = self._done_change(params.get("remove") or self._words(photo["to_edit"]))
+                remove = params.get("remove")
+                change = self._done_change(
+                    remove if remove is not None else self._words(photo["to_edit"])
+                )
             self._set_state(photo, change, labels)
         return {"requested": len(photos), "updated": len(photos), "failures": [], "missing": []}
 
@@ -677,7 +683,7 @@ class FakeCatalog:
             "updated": len(reverted),
             "failures": failures,
             "reverted": reverted,
-            "kept": kept,
+            **({"kept": kept} if kept else {}),  # the plugin leaves it out when empty
             "missing": [],
         }
 
@@ -748,14 +754,10 @@ class FakeCatalog:
             # before the lists join To check. Only list fields: the color stays.
             geometry, to_check, to_edit = pre
             in_edit = "geometry" in (w.lower() for w in self._words(to_edit))
-            in_check = "geometry" in (w.lower() for w in self._words(to_check))
+            commanded = photo["uuid"] in [u for found in commands.values() for u in found]
             if geometry == "by_hand" and not in_edit:
-                if photo["geometry_by"] == "by_hand":
+                if photo["geometry_by"] == "by_hand" and not photo["validated"] and not commanded:
                     photo["to_edit"] = self._changed_words(photo["to_edit"], ["Geometry"], None)
-            elif geometry == "user" and (in_edit or in_check) and labels:
-                if photo["geometry_by"] == "user":
-                    change = {"remove_check": ["Geometry"], "remove_edit": ["Geometry"]}
-                    self._set_state(photo, change, {**labels, "legacy": legacy})
             elif migrate and geometry == "safelight" and not to_check:
                 photo["to_check"] = "Geometry"
                 migrated += 1

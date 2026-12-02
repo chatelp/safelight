@@ -28,6 +28,8 @@ from .history import _LEGACY_KEYS, TOO_LARGE
 LOGGER = logging.getLogger("safelight.changes")
 
 KEEP_DAYS = 90
+# The plugin reads the values of at most this many photos per edit (Develop.lua).
+VALUES_PHOTOS = 1000
 # The History name of undo_straighten's edits: they put photos back, not change them.
 PUT_BACK = "Safelight: Put back"
 

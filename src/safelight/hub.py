@@ -815,11 +815,12 @@ class Hub:
         limited = (values or {}).get("changes_limited")
         uuids = (job.params or {}).get("uuids")
         if isinstance(limited, int) and limited > 0 and isinstance(uuids, list):
-            seen = {c.get("uuid") for c in found if isinstance(c, dict)}
-            seen |= {u for u in result.get("validated") or [] if isinstance(u, str)}
-            seen |= {f.get("uuid") for f in result.get("failures") or [] if isinstance(f, dict)}
+            # The plugin reads the values of the first photos, validated ones left out.
+            validated = {u for u in result.get("validated") or [] if isinstance(u, str)}
+            failed = {f.get("uuid") for f in result.get("failures") or [] if isinstance(f, dict)}
+            kept = [u for u in uuids if isinstance(u, str) and u not in validated]
             kinds = sorted({word for add, _ in groups for word in add})
-            rest = [u for u in uuids if isinstance(u, str) and u not in seen]
+            rest = [u for u in kept[changes.VALUES_PHOTOS :] if u not in failed]
             if kinds and rest:
                 groups.setdefault((tuple(kinds), ()), []).extend(rest)
         for (add, remove), uuids in groups.items():
@@ -842,7 +843,10 @@ class Hub:
     async def _run_mark(self, params: dict[str, Any]) -> None:
         # One after the other, in the order of the edits (an add then a remove must not swap).
         async with self._mark_lock:
-            outcome = await self._internal("safelight.state", params)
+            if self.settings.read_only or self.shutting_down or not self.plugin_connected:
+                return
+            job = self.submit("safelight.state", params, client=HUB_CLIENT, internal=True)
+            outcome = await self.wait(job, MAX_WAIT_S)  # until it ends: the next one waits
         if outcome is not None and outcome.get("state") != JobState.SUCCEEDED:
             LOGGER.warning("Safelight's To check list: %s", outcome.get("error"))
 

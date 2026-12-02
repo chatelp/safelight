@@ -22,6 +22,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from . import __version__, knowledge, straighten_store
+from . import changes as changes_module
 from .analysis import findings, groups, measure, summarize, top_of_stacks
 from .contact_sheet import SheetPhoto, render
 from .hub_client import HubClient, HubUnavailable
@@ -1440,7 +1441,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
             {
                 "uuids": ids,
                 "settings": {"PerspectiveUpright": 0},
-                "history_name": "Safelight: Put back",
+                "history_name": changes_module.PUT_BACK,
             },
             confirmation_token,
         )
@@ -1483,7 +1484,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
                     params = {
                         "uuids": [photo_id],
                         "settings": geometry,
-                        "history_name": "Safelight: Put back",
+                        "history_name": changes_module.PUT_BACK,
                     }
                     error = await run_one("develop.apply", params)
                     if error:
@@ -1655,8 +1656,8 @@ def build_server(client: HubClient | None = None) -> MCPServer:
             "settings": settings,
             "relative": relative,
         }
-        if history_name:
-            params["history_name"] = history_name
+        if history_name and not history_name.strip().startswith(changes_module.PUT_BACK):
+            params["history_name"] = history_name  # Safelight's own put back is not for clients
         return await runner.change(ctx, "develop.apply", params, confirmation_token)
 
     @server.tool(annotations=CHANGES_ONCE)

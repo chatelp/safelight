@@ -417,6 +417,8 @@ def describe(command: str, params: dict[str, Any]) -> str:
         return f"{verb} {_joined(labels)}" if labels else "Changed Develop settings"
     if command == "metadata.set":
         fields = params.get("fields") if isinstance(params.get("fields"), dict) else {}
+        if "label" in fields:  # the hub records an AI client's color as the user's
+            fields = {k: v for k, v in fields.items() if k != "safelight_label"}
         if list(fields) == ["validated"]:
             return "Validated" if fields["validated"] is True else "Took Validated off"
         if list(fields) == ["label"] and isinstance(fields["label"], str):
