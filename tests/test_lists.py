@@ -194,12 +194,12 @@ async def test_photos_straightened_before_the_lists_join_them(safelight_home, mo
     async with lightroom(safelight_home) as (catalog, _):
         a, b = list(catalog.photos)[:2]
         catalog.photos[a].update(geometry_by="safelight", label="purple")
-        catalog.photos[b].update(geometry_by="by_hand", label="yellow", safelight_label="yellow")
+        catalog.photos[b].update(geometry_by="by_hand", label=None)  # the user took it off
         assert await _until(lambda: catalog.lists_migrated)
         assert catalog.photos[a]["to_check"] == "Geometry"
-        assert catalog.photos[a]["safelight_label"] == "purple"
+        assert catalog.photos[a]["label"] == "purple"
         assert catalog.photos[b]["to_edit"] == "Geometry"
-        assert catalog.photos[b]["label"] == "yellow"
+        assert catalog.photos[b]["label"] is None  # only the list field is written
 
 
 def test_a_record_survives_a_new_hub(tmp_path):

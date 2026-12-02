@@ -554,10 +554,15 @@ function Metadata.tidy(params)
                 else
                     plans[#plans + 1] = { photo = photo, record = "user" }
                 end
-            elseif migrate and values.geometry == "safelight" and not toCheck then
-                plans[#plans + 1] = { photo = photo, migrate = { add_check = { "Geometry" } } }
-            elseif migrate and values.geometry == "by_hand" and not toEdit then
-                plans[#plans + 1] = { photo = photo, migrate = { add_edit = { "Geometry" } } }
+            end
+            -- Photos straightened before the lists: only the list field is written, their
+            -- color stays as it is.
+            if migrate and values.validated ~= "yes" then
+                if values.geometry == "safelight" and not toCheck then
+                    plans[#plans + 1] = { photo = photo, migrate = "toCheck" }
+                elseif values.geometry == "by_hand" and not toEdit then
+                    plans[#plans + 1] = { photo = photo, migrate = "toEdit" }
+                end
             end
         end
     end
@@ -583,7 +588,7 @@ function Metadata.tidy(params)
                     photo:setPropertyForPlugin(_PLUGIN, "toEdit", nil)
                     cleared[#cleared + 1] = Photos.uuid(photo)
                 elseif plan.migrate then
-                    setState(photo, readOwn(photo), plan.migrate, withLegacy)
+                    photo:setPropertyForPlugin(_PLUGIN, plan.migrate, "Geometry")
                     migratedCount = migratedCount + 1
                 elseif plan.command and labelOf(photo) == plan.label then
                     local own = readOwn(photo)

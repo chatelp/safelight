@@ -701,6 +701,13 @@ class FakeCatalog:
                     photo["to_check"] = photo["to_edit"] = None
                     cleared.append(photo["uuid"])
                 continue
+            # Photos straightened before the lists: only the list field, not the color.
+            if migrate and photo["geometry_by"] == "safelight" and not photo["to_check"]:
+                photo["to_check"] = "Geometry"
+                migrated += 1
+            elif migrate and photo["geometry_by"] == "by_hand" and not photo["to_edit"]:
+                photo["to_edit"] = "Geometry"
+                migrated += 1
             if record and record != "user" and label != record:
                 command = None
                 if labels and record == labels["to_check"] and photo["to_check"]:
@@ -733,12 +740,6 @@ class FakeCatalog:
                     words = self._words(photo["to_edit"])
                     self._set_state(photo, self._done_change(words), with_legacy)
                 commands[command].append(photo["uuid"])
-            elif migrate and photo["geometry_by"] == "safelight" and not photo["to_check"]:
-                self._set_state(photo, {"add_check": ["Geometry"]}, {**labels, "legacy": legacy})
-                migrated += 1
-            elif migrate and photo["geometry_by"] == "by_hand" and not photo["to_edit"]:
-                self._set_state(photo, {"add_edit": ["Geometry"]}, {**labels, "legacy": legacy})
-                migrated += 1
         if migrate:
             self.lists_migrated = True
         validated = [
