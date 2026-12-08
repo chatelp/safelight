@@ -119,6 +119,9 @@ class FakeCatalog:
             {"id": 1, "name": "Portfolio", "kind": "collection", "photos": []}
         ]
         self.safelight_set: dict[str, str] | None = None
+        # Safelight's set and collections as they are in "Lightroom", by key: their name,
+        # or None once the user deleted one (found by id, like the plugin).
+        self.lightroom_collections: dict[str, str | None] = {}
         self.lists_migrated = False
 
     # -- helpers ----------------------------------------------------------------------------
@@ -691,7 +694,7 @@ class FakeCatalog:
         """Like the plugin: validated photos lose the color Safelight gave them and leave
         its lists; a color the user changed since is theirs; Safelight's own colors are
         commands; photos straightened before the lists existed join them, once."""
-        changed, cleared = [], []
+        changed, cleared, recolored = [], [], []
         commands: dict[str, list[str]] = {"validated": [], "to_edit": [], "done": []}
         legacy = params["legacy_label"]
         labels = params.get("labels")
@@ -750,6 +753,12 @@ class FakeCatalog:
                         words = self._words(photo["to_edit"])
                         self._set_state(photo, self._done_change(words), with_legacy)
                     commands[command].append(photo["uuid"])
+            elif labels and record and record != "user" and (photo["to_check"] or photo["to_edit"]):
+                # Safelight's color changed in Settings: its photos in a list follow it.
+                wanted = labels["to_check"] if photo["to_check"] else labels["to_edit"]
+                if wanted != record:
+                    self._recolor(photo, {**labels, "legacy": legacy})
+                    recolored.append(photo["uuid"])
             # The Geometry field and the lists say the same; once, photos straightened
             # before the lists join To check. Only list fields: the color stays.
             geometry, to_check, to_edit = pre
@@ -772,14 +781,29 @@ class FakeCatalog:
             "cleared": cleared,
             "commands": commands,
             "migrated": migrated,
+            "recolored": recolored,
         }
 
     async def safelight_collections(self, params: dict[str, Any], _: Progress) -> Any:
         """Like the plugin: Safelight's collection set and smart collections, by name."""
         changed = self.safelight_set != {"set": params["set"], **params["names"]}
         self.safelight_set = {"set": params["set"], **params["names"]}
+        wanted = {k: v for k, v in params["names"].items() if isinstance(v, str) and v}
+        has_set = self.lightroom_collections.get("set")
+        # Like the plugin, which keeps the ids of the collections it was given only.
+        self.lightroom_collections = dict(wanted)
+        if wanted or has_set:
+            self.lightroom_collections["set"] = params["set"]  # made only to hold one
         ids = {"set": 100, **{key: 101 + i for i, key in enumerate(params["names"])}}
         return {"changed": changed, "ids": ids}
+
+    async def collections_state(self, _: dict[str, Any], __: Progress) -> Any:
+        """Like the plugin: Safelight's collections as they are now, found by id."""
+        out = {
+            key: {"deleted": True} if name is None else {"name": name}
+            for key, name in self.lightroom_collections.items()
+        }
+        return {"known": bool(out), "collections": out or []}
 
     async def safelight_photos(self, params: dict[str, Any], _: Progress) -> Any:
         """Like the plugin: the photos in one of Safelight's states (its smart collections)."""
@@ -951,6 +975,7 @@ class FakeCatalog:
             "safelight.tidy": self.tidy,
             "safelight.collections": self.safelight_collections,
             "safelight.photos": self.safelight_photos,
+            "safelight.collections_state": self.collections_state,
             "safelight.state": self.state,
             "safelight.revert": self.revert,
         }

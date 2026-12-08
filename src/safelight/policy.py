@@ -43,6 +43,7 @@ READ_ONLY_COMMANDS = frozenset(
         # Selects photos in Lightroom's Library: changes what Lightroom shows, not the catalog.
         "photos.show",
         "safelight.photos",
+        "safelight.collections_state",
         "collections.list",
         "collections.photos",
         "keywords.list",

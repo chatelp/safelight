@@ -202,13 +202,18 @@ stops (giving up after three failed starts in a row, until the user restarts it)
 replaces a hub that a relay started on its own as soon as that hub has no job in
 progress. It talks to the hub's status API:
 
-- status icon: hub running, Lightroom connected, or not;
-- connected AI clients and a live log of commands;
-- open Lightroom, restart the hub, open logs;
-- install or update the Lightroom plugin, register Safelight with Claude Desktop,
-  Claude Code, Cursor and Codex;
-- settings: confirmation threshold, read-only mode, launch at login; a Preferences
-  window for the color of changed photos, snapshots and lens names;
+- status icon: hub running, Lightroom connected, or not; a light popover (approvals,
+  counts, the last changes, Read-only mode);
+- a Connection page: AI clients, the hub and Lightroom, each with its fix (open
+  Lightroom, restart the hub, open logs, install the plugin, register Safelight with
+  Claude Desktop, Claude Code, Cursor and Codex);
+- a Settings window: confirmation threshold, read-only mode, launch at login, where
+  Safelight shows (menu bar, Dock), the To Check list, colors, collection names,
+  snapshots and lens names. Safelight's colors and collections follow Lightroom both
+  ways: a color changed in Settings recolors the photos in Safelight's lists that have
+  its color (`safelight.tidy`), and a collection renamed or deleted in Lightroom is
+  renamed or emptied in the settings (`safelight.collections_state`), so Safelight
+  does not create it again;
 - changes waiting for the user's approval, at the top of the popover and as
   notifications with Approve / Decline (Approve asks to unlock the Mac);
 - photos to check: photos an AI client changed that need the user's eye (for example

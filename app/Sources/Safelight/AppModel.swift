@@ -3,6 +3,45 @@ import Observation
 import SafelightCore
 import ServiceManagement
 
+/// Where Safelight shows: the lamp in the menu bar, the Dock, or both (Settings, General).
+enum Presence: String, CaseIterable, Identifiable {
+    case both
+    case menuBar
+    case dock
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .both: "Menu Bar and Dock"
+        case .menuBar: "Menu Bar Only"
+        case .dock: "Dock Only"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .both: "The Safelight icon stays in the menu bar and in the Dock, even with the window closed."
+        case .menuBar: "Safelight shows in the Dock only while one of its windows is open."
+        case .dock: "No icon in the menu bar: approvals come as notifications and in the window."
+        }
+    }
+
+    /// What it does, said inside a sentence.
+    private var aside: String {
+        switch self {
+        case .both: "the Safelight icon in the menu bar and in the Dock, even with the window closed"
+        case .menuBar: "Safelight shows in the Dock only while one of its windows is open"
+        case .dock: "no icon in the menu bar; approvals come as notifications and in the window"
+        }
+    }
+
+    static func others(than presence: Presence) -> String {
+        let others = allCases.filter { $0 != presence }.map { "\($0.title) (\($0.aside))" }
+        return "The other choices: " + others.joined(separator: " and ") + "."
+    }
+}
+
 /// Everything the popover shows, refreshed from the hub every 1.5 seconds.
 @MainActor
 @Observable
@@ -18,6 +57,21 @@ final class AppModel {
     /// What the menu bar shows, with the anti-flicker rules of docs/DESIGN.md applied.
     private(set) var displayedState: SafelightState = .stopped
     private(set) var workingFrame = 1
+    /// Where Safelight shows, kept in the app's preferences.
+    var presence: Presence = Presence(rawValue: UserDefaults.standard.string(forKey: "presence") ?? "") ?? .both {
+        didSet {
+            UserDefaults.standard.set(presence.rawValue, forKey: "presence")
+            applyPresence()
+        }
+    }
+    /// The main window or Settings is open (with Menu Bar Only, Safelight is in the Dock
+    /// only then).
+    var mainWindowOpen = false {
+        didSet { applyPresence() }
+    }
+    var settingsWindowOpen = false {
+        didSet { applyPresence() }
+    }
 
     let api = HubAPI()
     let cli = LocalSetup.cliPath()
@@ -338,7 +392,7 @@ final class AppModel {
     // MARK: AI clients
 
     func refreshClientStates() {
-        guard let cli else { return }
+        guard let cli, host != nil else { return }  // previews keep their sample states
         let configurator = ClientConfigurator(command: cli)
         Task.detached {
             var states: [AIClient: ClientConfigState] = [:]
@@ -358,6 +412,16 @@ final class AppModel {
             show(error.localizedDescription)
         }
         refreshClientStates()
+    }
+
+    // MARK: Menu bar and Dock
+
+    func applyPresence() {
+        let windowOpen = mainWindowOpen || settingsWindowOpen
+        let policy: NSApplication.ActivationPolicy = presence == .menuBar && !windowOpen ? .accessory : .regular
+        guard NSApp != nil, NSApp.activationPolicy() != policy else { return }
+        NSApp.setActivationPolicy(policy)
+        if policy == .regular, windowOpen { NSApp.activate() }
     }
 
     // MARK: Launch at login

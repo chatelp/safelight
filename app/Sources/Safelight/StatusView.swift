@@ -1,12 +1,15 @@
 import SafelightCore
 import SwiftUI
 
-/// The popover: state, Lightroom, AI clients, activity, settings and actions.
-/// Layout and wording follow docs/DESIGN.md (16 pt padding, separators between sections,
-/// system colors, amber only for live state).
+/// The popover, kept light: state, approvals, what waits for the user, the last changes and
+/// the emergency brake (Read-only mode). Everything else is in the main window (its
+/// Connection page) and in Settings. Layout and wording follow docs/DESIGN.md.
 struct StatusView: View {
     @Bindable var model: AppModel
+    let library: LibraryModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @State private var recent: [HistoryEntry] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,22 +24,29 @@ struct StatusView: View {
                 approvalsSection
             }
             Divider()
-            lightroomSection
-            if !model.review.isEmpty {
-                Divider()
-                reviewSection
-            }
+            countsSection
             Divider()
-            clientsSection
+            recentSection
             Divider()
-            activitySection
-            Divider()
-            settingsSection
+            readOnlyRow
             Divider()
             actions
         }
         .padding(16)
         .frame(width: 320)
+        .onAppear {
+            if library.sample { recent = Array(library.history.entries.filter { $0.kind != "read" }.prefix(3)) }
+        }
+        .task {
+            // While the popover is open: the counts from Lightroom, the last changes from History.
+            while !Task.isCancelled {
+                await library.refreshCounts()
+                if !library.sample, let page = try? await model.api.history(.changes, client: nil) {
+                    recent = Array(page.entries.prefix(3))
+                }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
     }
 
     // MARK: Header
@@ -46,13 +56,18 @@ struct StatusView: View {
             StatusDot(state: model.state)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Safelight").font(.headline)
-                Text(model.state.title).font(.callout).foregroundStyle(.secondary)
+                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer()
             if let status = model.status, status.jobs.running > 0 {
                 ProgressView().controlSize(.small)
             }
         }
+    }
+
+    private var detail: String {
+        guard model.status != nil else { return model.hubProblem }
+        return model.state.title
     }
 
     // MARK: Approvals
@@ -84,166 +99,82 @@ struct StatusView: View {
         }
     }
 
-    // MARK: Photos to check
+    // MARK: What waits
 
-    private var reviewSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("Photos to check (\(model.reviewCount))", systemImage: "eye")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if model.review.count > 1 {
-                    Button("All Done") { model.reviewDone(model.review.map(\.id)) }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
-                }
-            }
-            ForEach(model.review.prefix(4)) { item in
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.file ?? item.id).lineLimit(1).truncationMode(.middle)
-                        Text(item.reason)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Button("Done", systemImage: "checkmark.circle") { model.reviewDone([item.id]) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("I checked this photo")
-                }
-            }
-            if model.review.count > 4 {
-                Text("and \(model.reviewCount - 4) more")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+    private var countsSection: some View {
+        HStack(spacing: 6) {
+            count(.toCheck, "to check")
+            Text("·").foregroundStyle(.secondary)
+            count(.byHand, "by hand")
+            Spacer()
         }
+        .font(.callout)
     }
 
-    // MARK: Lightroom
-
-    private var lightroomSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label("Lightroom Classic", systemImage: "photo.stack")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            if let status = model.status, status.plugin.connected {
-                Text("Version \(status.plugin.lightroomVersion ?? "?") · plugin \(status.plugin.pluginVersion ?? "?")")
-                    .font(.callout)
-                if let catalog = status.plugin.catalog {
-                    Text((catalog as NSString).lastPathComponent)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(catalog)
+    private func count(_ state: PhotoState, _ words: String) -> some View {
+        Button {
+            open(.photos(state))
+        } label: {
+            HStack(spacing: 4) {
+                if state == .toCheck {
+                    Image(systemName: "eye").foregroundStyle(.secondary).accessibilityHidden(true)
                 }
-            } else if model.status != nil {
-                Text("Open Lightroom Classic. The Safelight plugin connects on its own.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(model.hubProblem)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(library.count(state).map { "\($0) \(words)" } ?? words.capitalized).monospacedDigit()
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help("Open Safelight on \(state.title(model.settings))")
     }
 
-    // MARK: AI clients
+    // MARK: Recent changes
 
-    private var clientsSection: some View {
+    private var recentSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("AI clients", systemImage: "sparkle")
+            Label("Recent changes", systemImage: "clock")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            let recent = model.status?.clients.filter { $0.name != HubAPI.clientName } ?? []
             if recent.isEmpty {
-                Text("No AI client in the last 15 minutes")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(recent) { client in
-                    HStack {
-                        Text(ActivityText.clientName(client.name) ?? client.name).font(.callout)
-                        Spacer()
-                        Text(ago(client.lastSeenSAgo))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 20)
-                }
-            }
-        }
-    }
-
-    // MARK: Activity
-
-    private var activitySection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Activity", systemImage: "list.bullet.rectangle")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            let shown = model.events.filter { $0.client != HubAPI.clientName }.prefix(6)
-            if shown.isEmpty {
                 Text("Nothing yet").font(.callout).foregroundStyle(.secondary)
             } else {
-                ForEach(Array(shown)) { event in
-                    ActivityRow(event: event)
+                ForEach(recent) { entry in
+                    Button { open(.history) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: entry.failed ? "exclamationmark.triangle" : "checkmark.circle")
+                                .foregroundStyle(entry.failed ? Color("Error") : Color("Success"))
+                                .frame(width: 14)
+                            Text(entry.failed ? "\(entry.title): \(entry.state == "cancelled" ? "stopped" : "failed")" : entry.title)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(entry.date?.formatted(date: .omitted, time: .shortened) ?? "")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.callout)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
     }
 
-    // MARK: Settings
+    // MARK: Read-only
 
-    private var settingsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Settings", systemImage: "gearshape")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            if let settings = model.settings {
-                Toggle(isOn: Binding(get: { settings.readOnly }, set: { model.setReadOnly($0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Read-only mode")
-                        Text("AI clients can look at photos but not change them")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                Stepper(
-                    value: Binding(get: { settings.confirmThreshold }, set: { model.setThreshold($0) }),
-                    in: 0...10_000,
-                    step: 10
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Ask before changing more than \(settings.confirmThreshold) photos")
-                            .monospacedDigit()
-                        Text("Deleting is always confirmed")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .controlSize(.small)
-            } else {
-                Text("Available while the hub is running")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+    @ViewBuilder private var readOnlyRow: some View {
+        if let settings = model.settings {
+            HStack {
+                Label("Read-only mode", systemImage: "pause.circle")
+                Spacer()
+                Toggle("Read-only mode", isOn: Binding(get: { settings.readOnly }, set: { model.setReadOnly($0) }))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
             }
-            Toggle("Open Safelight at login", isOn: Binding(
-                get: { model.launchesAtLogin },
-                set: { model.setLaunchAtLogin($0) }
-            ))
-            .toggleStyle(.switch)
-            .controlSize(.small)
+            .help("AI clients can look at photos but not change them")
+        } else {
+            Label("Read-only mode is available while the hub runs", systemImage: "pause.circle")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -251,48 +182,25 @@ struct StatusView: View {
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: 2) {
-            MenuButton("Open Safelight", systemImage: "macwindow") {
+            if model.status == nil || model.hubGaveUp {
+                MenuButton("Restart Hub", systemImage: "arrow.clockwise.circle") { model.restartHub() }
+            }
+            MenuButton("Open Safelight", systemImage: "macwindow", shortcut: "⌘0") {
                 openWindow(id: "main")
                 NSApp.activate()
             }
-            if model.state == .waiting {
-                MenuButton("Open Lightroom Classic", systemImage: "photo.stack") { model.openLightroom() }
-            }
-            if model.status != nil || model.hubGaveUp {
-                MenuButton("Restart Hub", systemImage: "arrow.clockwise.circle") { model.restartHub() }
-            }
-            Menu {
-                ForEach(AIClient.allCases) { client in
-                    Button(clientMenuTitle(client)) { model.configure(client) }
-                        .disabled(model.clientStates[client] == .unavailable)
-                }
-                Divider()
-                Button("Install Lightroom Plugin") { model.installPlugin() }
-            } label: {
-                Label("Set Up", systemImage: "puzzlepiece.extension")
-            }
-            .menuStyle(.borderlessButton)
-            .padding(.vertical, 4)
-            MenuButton("Preferences…", systemImage: "slider.horizontal.3") {
-                openWindow(id: "preferences")
+            MenuButton("Settings…", systemImage: "gearshape", shortcut: "⌘,") {
+                openSettings()
                 NSApp.activate()
             }
-            MenuButton("Show Hub Log", systemImage: "doc.text") { model.showHubLog() }
-            MenuButton("Quit Safelight", systemImage: "power") { NSApp.terminate(nil) }
+            MenuButton("Quit Safelight", systemImage: "power", shortcut: "⌘Q") { NSApp.terminate(nil) }
         }
     }
 
-    private func clientMenuTitle(_ client: AIClient) -> String {
-        switch model.clientStates[client] {
-        case .configured: "\(client.name) ✓"
-        case .outdated: "Update \(client.name)"
-        case .unavailable: "\(client.name) (not installed)"
-        default: "Connect \(client.name)"
-        }
-    }
-
-    private func ago(_ seconds: Double) -> String {
-        seconds < 60 ? "now" : "\(Int(seconds / 60)) min ago"
+    private func open(_ page: LibraryModel.Page) {
+        library.page = page
+        openWindow(id: "main")
+        NSApp.activate()
     }
 }
 
@@ -346,19 +254,27 @@ struct ActivityRow: View {
 struct MenuButton: View {
     let title: String
     let systemImage: String
+    var shortcut: String?
     let action: () -> Void
 
-    init(_ title: String, systemImage: String, action: @escaping () -> Void) {
+    init(_ title: String, systemImage: String, shortcut: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.systemImage = systemImage
+        self.shortcut = shortcut
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack {
+                Label(title, systemImage: systemImage)
+                Spacer()
+                if let shortcut {
+                    Text(shortcut).foregroundStyle(.secondary).font(.callout)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .padding(.vertical, 4)
