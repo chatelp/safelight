@@ -262,6 +262,8 @@ class Hub:
         # Safelight's own upkeep in the catalog (see `_upkeep`).
         self._upkeep_task: asyncio.Task[None] | None = None
         self._collections_for: tuple[str | None, str] | None = None
+        # The names last given to Lightroom (from the settings, or taken from Lightroom).
+        self._pushed_names: str | None = None
         self._next_collections = 0.0
         self._next_tidy = 0.0
         self._app_seen: float | None = None
@@ -989,7 +991,13 @@ class Hub:
         """Keeps Safelight's smart collections as the settings name them (once per
         Lightroom session or change), and every half minute takes Safelight's color off
         the photos the user validated, and those photos off the list of photos to check."""
-        wanted = (self.plugin.session_id, json.dumps(self.settings.collections, sort_keys=True))
+        names = json.dumps(self.settings.collections, sort_keys=True)
+        wanted = (self.plugin.session_id, names)
+        if wanted != self._collections_for and names == self._pushed_names:
+            # Same names, new Lightroom session: first take in what the user renamed or
+            # deleted in Lightroom meanwhile, so it is not undone.
+            await self._follow_collections()
+            wanted = (self.plugin.session_id, json.dumps(self.settings.collections, sort_keys=True))
         if wanted != self._collections_for and now >= self._next_collections:
             names = dict(self.settings.collections)
             params = {"set": names.pop("set"), "names": names}
@@ -998,6 +1006,7 @@ class Hub:
                 return
             if outcome["state"] == JobState.SUCCEEDED:
                 self._collections_for = wanted
+                self._pushed_names = wanted[1]
             else:  # an older plugin, or Lightroom busy: tried again later
                 self._next_collections = now + UPKEEP_BACKOFF_S
                 LOGGER.warning("Safelight's collections: %s", outcome.get("error"))
@@ -1043,6 +1052,51 @@ class Hub:
         if result.get("validated"):
             self.review_done(list(result["validated"]))
         self._color_commands(result)
+        recolored = [u for u in result.get("recolored") or [] if isinstance(u, str)]
+        if recolored:
+            self.history.add(
+                {
+                    "kind": history.SAFELIGHT,
+                    "state": JobState.SUCCEEDED,
+                    "client": HUB_CLIENT,
+                    "command": "safelight.tidy",
+                    "title": "Gave Safelight's photos its new color",
+                    "photos": len(recolored),
+                },
+                {"params": {}, "photos": recolored, "changes": []},
+            )
+        if wanted == self._collections_for:
+            await self._follow_collections()  # renamed or deleted in Lightroom
+
+    async def _follow_collections(self) -> None:
+        """A Safelight collection renamed in Lightroom takes its new name in the settings;
+        one deleted there gets no name, so Safelight does not create it again."""
+        outcome = await self._internal("safelight.collections_state", {})
+        if outcome is None or outcome.get("state") != JobState.SUCCEEDED:
+            return  # an older plugin, or Lightroom busy: tried again at the next upkeep
+        found = (outcome.get("result") or {}).get("collections")
+        if not isinstance(found, dict):
+            return  # none known yet (an empty answer comes as a list)
+        names = dict(self.settings.collections)
+        deleted_set = isinstance(found.get("set"), dict) and found["set"].get("deleted")
+        for key, item in found.items():
+            if key not in names or not isinstance(item, dict):
+                continue
+            if item.get("deleted") or (deleted_set and key != "set"):
+                if key != "set":  # the set keeps its name: it needs one
+                    names[key] = ""
+            elif isinstance(item.get("name"), str) and item["name"].strip():
+                names[key] = item["name"].strip()[:60]
+        if names == self.settings.collections:
+            return
+        try:
+            self.update_settings({"collections": names})
+        except ValueError:
+            LOGGER.warning("Safelight's collections as renamed in Lightroom: %s", names)
+            return
+        # Lightroom already has these names: nothing to push back.
+        self._pushed_names = json.dumps(self.settings.collections, sort_keys=True)
+        self._collections_for = (self.plugin.session_id, self._pushed_names)
 
     def _color_commands(self, result: dict[str, Any]) -> None:
         """What the user did in Lightroom with Safelight's colors (safelight.tidy), in

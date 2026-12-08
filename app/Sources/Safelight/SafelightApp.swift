@@ -16,14 +16,6 @@ struct SafelightApp: App {
             PreviewRenderer.render(to: URL(fileURLWithPath: arguments[index + 1]))
             exit(0)
         }
-        if let index = arguments.firstIndex(of: "--render-preferences"), index + 1 < arguments.count {
-            PreviewRenderer.render(to: URL(fileURLWithPath: arguments[index + 1]), preferences: .general)
-            exit(0)
-        }
-        if let index = arguments.firstIndex(of: "--render-to-check"), index + 1 < arguments.count {
-            PreviewRenderer.render(to: URL(fileURLWithPath: arguments[index + 1]), preferences: .toCheck)
-            exit(0)
-        }
         // `Safelight --sample-window` opens the main window with sample data and prints its
         // window number, for `screencapture -l <number>`: checks the layout without a hub.
         let sample = arguments.contains("--sample-window")
@@ -33,13 +25,20 @@ struct SafelightApp: App {
             AppModel()
         }
         _model = State(initialValue: model)
-        _library = State(initialValue: LibraryModel(app: model, sample: sample))
-        WindowOpener.shared.opensAtLaunch = sample
+        let library = LibraryModel(app: model, sample: sample)
+        _library = State(initialValue: library)
+        // The first launch opens the window on Connection (set up the AI clients and the
+        // plugin); with Dock Only, the window opens at every launch.
+        let first = !UserDefaults.standard.bool(forKey: "launchedBefore")
+        UserDefaults.standard.set(true, forKey: "launchedBefore")
+        if first, !sample { library.page = .connection }
+        WindowOpener.shared.opensAtLaunch = sample || first || model.presence == .dock
+        DispatchQueue.main.async { model.applyPresence() }
     }
 
     var body: some Scene {
-        MenuBarExtra {
-            StatusView(model: model)
+        MenuBarExtra(isInserted: Binding(get: { model.presence != .dock }, set: { _ in })) {
+            StatusView(model: model, library: library)
         } label: {
             MenuBarLabel(model: model)
         }
@@ -51,27 +50,20 @@ struct SafelightApp: App {
         .defaultSize(width: 1040, height: 680)
         .commands { OpenWindowCommands() }
 
-        Window("Safelight Preferences", id: "preferences") {
-            PreferencesView(model: model)
+        Settings {
+            SettingsView(model: model)
         }
-        .windowResizability(.contentSize)
     }
 }
 
-/// The menu bar icon. Always on screen, so it also gives the app delegate a way to open
-/// the main window (a click on the Dock icon), and opens it at launch in sample mode.
+/// The menu bar icon.
 private struct MenuBarLabel: View {
     let model: AppModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Image(model.menuBarImageName)
             .accessibilityLabel(model.displayedState.accessibilityLabel)
             .help(model.displayedState.accessibilityLabel)
-            .onAppear {
-                WindowOpener.shared.open = { openWindow(id: "main") }
-                if WindowOpener.shared.opensAtLaunch { WindowOpener.shared.openMain() }
-            }
     }
 }
 
@@ -79,8 +71,18 @@ private struct MenuBarLabel: View {
 @MainActor
 final class WindowOpener {
     static let shared = WindowOpener()
-    var open: (() -> Void)?
+    private var open: (() -> Void)?
     var opensAtLaunch = false
+
+    /// Called by the app's commands, which exist with or without the menu bar icon; opens
+    /// the window once at launch when asked to.
+    func register(_ open: @escaping () -> Void) {
+        let first = self.open == nil
+        self.open = open
+        if first, opensAtLaunch {
+            DispatchQueue.main.async { self.openMain() }
+        }
+    }
 
     func openMain() {
         open?()
@@ -102,6 +104,8 @@ private struct OpenWindowCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        // The app delegate opens the main window through this (a click on the Dock icon).
+        let _ = WindowOpener.shared.register { [openWindow] in openWindow(id: "main") }
         CommandGroup(before: .windowList) {
             Button("Safelight") {
                 openWindow(id: "main")
@@ -122,16 +126,16 @@ enum PreviewRenderer {
         return (status, events.reversed())
     }
 
-    static func render(to url: URL, preferences: PreferencesView.Tab? = nil) {
+    static func render(to url: URL) {
         let model = AppModel(preview: sample)
         let view = HStack(alignment: .top, spacing: 0) {
             Group {
-                if let preferences { PreferencesView(model: model, only: preferences) } else { StatusView(model: model) }
+                StatusView(model: model, library: LibraryModel(app: model, sample: true))
             }
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .light)
             Group {
-                if let preferences { PreferencesView(model: model, only: preferences) } else { StatusView(model: model) }
+                StatusView(model: model, library: LibraryModel(app: model, sample: true))
             }
             .background(Color(red: 0.16, green: 0.17, blue: 0.19))
             .environment(\.colorScheme, .dark)

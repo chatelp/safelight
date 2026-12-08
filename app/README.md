@@ -56,14 +56,13 @@ It opens the window on sample photos and prints its window number, for
   started again if it stops (after three failed starts in a row the app waits for
   Restart Hub), stopped when the app quits. A hub an AI client's relay started on its own
   (app closed or not installed) is replaced by the app's once it has no job running.
-- **Popover**: Lightroom version and catalog, AI clients seen in the last 15 minutes,
-  the last activity in plain words, read-only mode, confirmation threshold, launch at
-  login, restart hub, preferences, hub log.
+- **Popover**, kept light: the state, approvals, how many photos are to check and to
+  edit by hand (a click opens the window on that list), the last three changes (from
+  History), Read-only mode, Open Safelight (⌘0), Settings… (⌘,) and Quit. Restart Hub
+  shows when the hub is not running.
 - **Approvals**: changes waiting for the user's approval show at the top of the popover
   and as a notification with Approve / Decline. The AI client's relay waits up to
   2 minutes for the answer, then asks in the AI client instead.
-- **Photos to check**: photos an AI client changed that need the user's eye, with why;
-  the checkmark (or All Done) takes them off the list.
 - **Main window** (Open Safelight in the menu, ⌘0, or a click on the Dock icon):
   Safelight's three lists of photos, named like its smart collections in Lightroom and
   holding the same photos: to check, to edit by hand, validated. Lightroom's
@@ -79,13 +78,17 @@ It opens the window on sample photos and prints its window number, for
   90 days by the hub, also while Lightroom is closed. Changes, Everything (reads too) or
   Failed, for all AI clients or one. A row opens to show the approval, the values before
   and after (photos that changed the same way share a row) and the first photos.
-- **Dock**: Safelight shows in the Dock as well as in the menu bar.
-- **Preferences window**: General: color labels by state (changed by Safelight, to edit
-  by hand, validated), names of Safelight's smart collections in Lightroom, snapshot before
-  a geometry change, real names of lenses Lightroom names wrongly. To Check: the kinds of
-  change that put a photo in To check, and from how many EV an exposure change counts.
-  Check their layout with `Safelight --render-preferences /tmp/prefs.png` and
-  `Safelight --render-to-check /tmp/to-check.png`.
-- **Set Up menu**: registers Safelight with Claude Desktop, Claude Code, Cursor and
-  Codex (each configuration file is backed up first), and installs the Lightroom plugin
-  into Lightroom's Modules folder.
+- **Connection** (in the main window's sidebar, or a click on its status line): AI
+  clients → Safelight → Lightroom Classic, one card each; the card that breaks the chain
+  turns red with its fix. It registers Safelight with Claude Desktop, Claude Code, Cursor
+  and Codex (each configuration file is backed up first), restarts the hub, shows its log,
+  opens Lightroom Classic and installs the plugin into Lightroom's Modules folder. The
+  window opens on it at the first launch.
+- **Settings window** (⌘,), in tabs: General (open at login; Show Safelight in: Menu Bar
+  and Dock, Menu Bar Only, which shows the Dock icon only while the window is open, or Dock
+  Only, without the lamp), AI Access (read-only mode, confirmation threshold, snapshot
+  before a geometry change), To Check (the kinds of change that put a photo in To check),
+  Colors (Safelight's color by state; changing one recolors the photos in its lists that
+  have its color), Collections (names of Safelight's smart collections; a rename or a
+  deletion in Lightroom shows here), Lenses (real names of lenses Lightroom names wrongly).
+  Check its layout in the sample window (`--sample-window`, then ⌘,).

@@ -86,6 +86,7 @@ register("collections.remove_photos", Catalog.removeFromCollection)
 register("collections.delete", Catalog.deleteCollection)
 register("safelight.collections", Catalog.safelightCollections)
 register("safelight.photos", Catalog.safelightPhotos)
+register("safelight.collections_state", Catalog.safelightCollectionsState)
 
 -- Metadata and keywords.
 register("metadata.set", Metadata.set)

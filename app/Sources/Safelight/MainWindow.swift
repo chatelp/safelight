@@ -19,7 +19,7 @@ struct MainWindow: View {
                 Banners(library: library)
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .navigationTitle(library.state?.title(app.settings) ?? "History")
+            .navigationTitle(title)
             .navigationSubtitle(subtitle)
             .searchable(text: $library.search, placement: .toolbar,
                         prompt: library.page == .history ? "Search History" : "File name")
@@ -52,9 +52,13 @@ struct MainWindow: View {
         .frame(minWidth: 900, minHeight: 560)
         .onAppear {
             library.windowAppeared()
+            app.mainWindowOpen = true
             if library.sample { printWindowNumber() }
         }
-        .onDisappear { library.windowDisappeared() }
+        .onDisappear {
+            library.windowDisappeared()
+            app.mainWindowOpen = false
+        }
         .confirmationDialog(
             "\(library.pendingAction?.action.verb ?? "Change") \(library.pendingAction?.affected ?? 0) photos?",
             isPresented: Binding(
@@ -96,8 +100,17 @@ struct MainWindow: View {
         )
     }
 
+    private var title: String {
+        switch library.page {
+        case let .photos(state): state.title(app.settings)
+        case .history: "History"
+        case .connection: "Connection"
+        }
+    }
+
     private var subtitle: String {
         if library.page == .history { return "What AI clients did in your catalog" }
+        if library.page == .connection { return app.state.title }
         guard let state = library.state, let count = library.count(state) else { return "" }
         let photos = count == 1 ? "1 photo" : "\(count) photos"
         let label = state.label(app.settings)
@@ -107,6 +120,8 @@ struct MainWindow: View {
     @ViewBuilder private var content: some View {
         if library.page == .history {
             HistoryView(history: library.history, library: library)
+        } else if library.page == .connection {
+            ConnectionView(model: app)
         } else if let state = library.state {
             if library.photos.isEmpty {
                 EmptyList(library: library, state: state)
@@ -142,9 +157,17 @@ private struct Sidebar: View {
             }
             Section("Safelight") {
                 Label("History", systemImage: "clock").tag(LibraryModel.Page.history)
+                Label("Connection", systemImage: "point.3.connected.trianglepath.dotted")
+                    .tag(LibraryModel.Page.connection)
             }
         }
-        .safeAreaInset(edge: .bottom) { StatusFooter(app: library.app) }
+        .safeAreaInset(edge: .bottom) {
+            Button { library.page = .connection } label: {
+                StatusFooter(app: library.app).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.plain)
+                .help("Show the Connection page")
+        }
     }
 }
 
@@ -231,7 +254,7 @@ private struct Banners: View {
     private var note: String? {
         if let message = library.message ?? library.app.message { return message }
         if library.app.status == nil { return library.app.hubProblem }
-        if library.page == .history { return nil }  // History does not need Lightroom
+        if library.page == .history || library.page == .connection { return nil }  // no Lightroom needed
         if !library.connected {
             return "Lightroom Classic is closed. These are the previews Safelight kept. Open Lightroom Classic to validate photos or show them there."
         }

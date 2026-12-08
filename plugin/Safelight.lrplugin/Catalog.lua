@@ -372,7 +372,7 @@ function Catalog.safelightCollections(params)
     local set = existing(known.set, true) -- looked up before the write gate
     local found, wanted = {}, {}
     local rulesChanged = known.version ~= SMART_VERSION
-    local work = not set or set:getName() ~= params.set
+    local work = false
     for key, _ in pairs(SMART) do
         local name = params.names[key]
         if type(name) == "string" and name ~= "" then
@@ -381,6 +381,8 @@ function Catalog.safelightCollections(params)
             work = work or not found[key] or found[key]:getName() ~= name or rulesChanged
         end
     end
+    -- The set is made only to hold a collection; renamed whenever it exists.
+    work = work or (set ~= nil and set:getName() ~= params.set)
     if work then
         Batch.writeOnce("Safelight: Collections", function()
             if not set then
@@ -411,6 +413,26 @@ function Catalog.safelightCollections(params)
     all[catalog:getPath()] = ids
     prefs.collections = all
     return { changed = work, ids = ids }
+end
+
+-- safelight.collections_state {}: Safelight's set and smart collections as they are in
+-- Lightroom now, found by id: their names (the user may have renamed them), or `deleted`.
+-- The hub copies a rename or a deletion into the settings, so both say the same.
+function Catalog.safelightCollectionsState(_)
+    local catalog = Photos.catalog()
+    local known = knownCollections(catalog)
+    local out = {}
+    for _, key in ipairs({ "set", "to_check", "by_hand", "validated" }) do
+        if known[key] then
+            local item = existing(known[key], key == "set")
+            if item then
+                out[key] = { name = item:getName() }
+            else
+                out[key] = { deleted = true }
+            end
+        end
+    end
+    return { known = next(out) ~= nil, collections = out }
 end
 
 local function changeMembership(params, job, add)

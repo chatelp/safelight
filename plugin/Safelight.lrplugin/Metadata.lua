@@ -553,6 +553,12 @@ function Metadata.tidy(params)
                 else
                     plans[#plans + 1] = { photo = photo, record = "user" }
                 end
+            elseif labels and record and record ~= "user" and (toCheck or toEdit) then
+                -- Safelight's color changed in Settings: its photos in a list follow it.
+                local wanted = toCheck and labels.to_check or labels.to_edit
+                if wanted ~= record then
+                    plans[#plans + 1] = { photo = photo, recolor = record }
+                end
             end
             -- A Geometry field set to To straighten by hand (in the Metadata panel, or by an
             -- AI client) puts Geometry in To edit by hand. Once per catalog, photos
@@ -572,6 +578,7 @@ function Metadata.tidy(params)
         legacy = params.legacy_label }
     local commands = { validated = {}, to_edit = {}, done = {} }
     local commanded = {}
+    local recolored = {}
     -- In the write gate; checked again there: the user may have changed it meanwhile.
     local function apply(plan)
         local photo = plan.photo
@@ -587,6 +594,12 @@ function Metadata.tidy(params)
             photo:setPropertyForPlugin(_PLUGIN, "toCheck", nil)
             photo:setPropertyForPlugin(_PLUGIN, "toEdit", nil)
             cleared[#cleared + 1] = Photos.uuid(photo)
+        elseif plan.recolor and labels then
+            local own = readOwn(photo)
+            if own.safelightLabel == plan.recolor and labelOf(photo) == plan.recolor then
+                recolor(photo, own, withLegacy)
+                recolored[#recolored + 1] = Photos.uuid(photo)
+            end
         elseif plan.migrate then
             photo:setPropertyForPlugin(_PLUGIN, "toCheck", "Geometry")
             migratedCount = migratedCount + 1
@@ -638,7 +651,7 @@ function Metadata.tidy(params)
         end
     end
     return { changed = changed, validated = validated, cleared = cleared, commands = commands,
-        migrated = migratedCount }
+        migrated = migratedCount, recolored = recolored }
 end
 
 -- -- Keywords ----------------------------------------------------------------------------

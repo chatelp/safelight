@@ -13,6 +13,7 @@ final class LibraryModel {
     enum Page: Hashable {
         case photos(PhotoState)
         case history
+        case connection
     }
 
     var page: Page = .photos(.toCheck) {
@@ -214,6 +215,17 @@ final class LibraryModel {
         loadPreviews(for: photos.map(\.uuid))
         if state == .toCheck, selection.count == 1, let uuid = selection.first {
             loadChanges(uuid)  // the inspector follows edits made meanwhile
+        }
+    }
+
+    /// The number of photos in each list (for the popover), read from Lightroom.
+    func refreshCounts() async {
+        guard !sample, connected else { return }
+        for each in PhotoState.allCases {
+            if let response = try? await api.photos(in: each, limit: 1), let page = response.result {
+                if counts[each] != page.total { loaded.remove(each) }
+                counts[each] = page.total
+            }
         }
     }
 

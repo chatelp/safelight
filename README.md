@@ -63,8 +63,9 @@ Each state is a smart collection in Lightroom, in a "Safelight" set, and a list 
 Safelight app's window, with Lightroom's previews, the reason Safelight gave, what it
 changed (values before and after) and the buttons **Show in Lightroom**, **Validate**,
 **Revert** (puts back what Safelight changed, as it was before) and **Mark as Done**.
-Which changes count as visible is yours to choose in the app's preferences (To Check),
-like the colors and the collection names. Safelight's colors work in Lightroom too:
+Which changes count as visible is yours to choose in the app's Settings (To Check),
+like the colors and the collection names; a collection you rename or delete in
+Lightroom is renamed or forgotten in Settings too. Safelight's colors work in Lightroom too:
 take its purple off to validate a photo, give it its yellow to edit it by hand, take
 the yellow off once it is done.
 
@@ -139,12 +140,12 @@ uv sync
 ./scripts/build_app.sh && open build/Safelight.app
 ```
 
-Then, from the Safelight icon in the menu bar:
+Safelight's window opens on its Connection page:
 
-1. **Set Up › Install Lightroom Plugin**, then restart Lightroom Classic.
-2. **Set Up › Connect** your AI assistant (Claude Desktop, Claude Code, Cursor or
-   Codex). For Claude Desktop, Cursor and Codex, the configuration file is backed up
-   first. Restart the assistant.
+1. **Install Plugin** on the Lightroom Classic card, then restart Lightroom Classic.
+2. **Connect** your AI assistant on the AI clients card (Claude Desktop, Claude Code,
+   Cursor or Codex). For Claude Desktop, Cursor and Codex, the configuration file is
+   backed up first. Restart the assistant.
 3. Ask it something, for example *"What does Safelight see in Lightroom?"*
 
 To work on Safelight itself, see [CONTRIBUTING.md](CONTRIBUTING.md).

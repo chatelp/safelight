@@ -31,6 +31,7 @@
     "safelight.state": {"photos": true, "params": ["action", "add", "remove", "labels"]},
     "safelight.revert": {"photos": true, "params": ["values", "labels"]},
     "safelight.photos": {"params": ["state", "limit", "offset"]},
+    "safelight.collections_state": {"params": []},
 
     "metadata.set": {"photos": true, "params": ["fields"]},
     "keywords.list": {"params": ["query", "limit"]},
