@@ -15,7 +15,7 @@ struct ConnectionView: View {
                     HStack(alignment: .top, spacing: 10) { cards(arrow: "arrow.right") }
                     VStack(alignment: .leading, spacing: 10) { cards(arrow: "arrow.down") }
                 }
-                Text("The card that breaks the chain turns red and says what to do. AI clients reach Lightroom Classic only through Safelight, which applies your settings: read-only mode, the approval above your limit, validated photos left alone.")
+                Text("The card that breaks the chain turns red and says what to do. AI clients reach Lightroom Classic only through Safelight, which applies your settings: read-only mode, your approval for large changes, and validated photos left alone.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -28,9 +28,9 @@ struct ConnectionView: View {
 
     @ViewBuilder private func cards(arrow: String) -> some View {
         clientsCard
-        Image(systemName: arrow).foregroundStyle(.tertiary).padding(.top, 14)
+        Image(systemName: arrow).foregroundStyle(.tertiary).padding(.top, 14).accessibilityHidden(true)
         hubCard
-        Image(systemName: arrow).foregroundStyle(.tertiary).padding(.top, 14)
+        Image(systemName: arrow).foregroundStyle(.tertiary).padding(.top, 14).accessibilityHidden(true)
         lightroomCard
     }
 
@@ -198,6 +198,6 @@ private struct Card<Content: View>: View {
                 .strokeBorder(broken ? Color("Error") : Color.secondary.opacity(0.25), lineWidth: broken ? 1.5 : 1)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(broken ? "\(title): needs your attention" : title)
+        .accessibilityLabel(broken ? "\(title): needs your attention" : dot.map { "\(title): \($0.title)" } ?? title)
     }
 }

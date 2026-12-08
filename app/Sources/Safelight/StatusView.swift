@@ -44,7 +44,7 @@ struct StatusView: View {
                 if !library.sample, let page = try? await model.api.history(.changes, client: nil) {
                     recent = Array(page.entries.prefix(3))
                 }
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(10))
             }
         }
     }
@@ -116,8 +116,10 @@ struct StatusView: View {
             open(.photos(state))
         } label: {
             HStack(spacing: 4) {
-                if state == .toCheck { Image(systemName: "eye").foregroundStyle(.secondary) }
-                Text(library.count(state).map { "\($0) \(words)" } ?? "– \(words)").monospacedDigit()
+                if state == .toCheck {
+                    Image(systemName: "eye").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                Text(library.count(state).map { "\($0) \(words)" } ?? words.capitalized).monospacedDigit()
             }
             .contentShape(Rectangle())
         }

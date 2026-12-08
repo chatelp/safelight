@@ -49,6 +49,8 @@ struct SettingsView: View {
         }
         .frame(width: 540)
         .frame(minHeight: 420)
+        .onAppear { model.settingsWindowOpen = true }
+        .onDisappear { model.settingsWindowOpen = false }
     }
 
     @ViewBuilder private func page(_ tab: Tab) -> some View {

@@ -29,9 +29,9 @@ struct SafelightApp: App {
         _library = State(initialValue: library)
         // The first launch opens the window on Connection (set up the AI clients and the
         // plugin); with Dock Only, the window opens at every launch.
-        let first = !UserDefaults.standard.bool(forKey: "launchedBefore")
-        UserDefaults.standard.set(true, forKey: "launchedBefore")
-        if first, !sample { library.page = .connection }
+        let first = !sample && !UserDefaults.standard.bool(forKey: "launchedBefore")
+        if !sample { UserDefaults.standard.set(true, forKey: "launchedBefore") }
+        if first { library.page = .connection }
         WindowOpener.shared.opensAtLaunch = sample || first || model.presence == .dock
         DispatchQueue.main.async { model.applyPresence() }
     }

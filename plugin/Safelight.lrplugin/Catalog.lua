@@ -360,7 +360,8 @@ end
 
 -- safelight.collections {set, names = {to_check, by_hand, validated}}: creates Safelight's
 -- collection set and smart collections, or renames them. Found again by id (kept in the
--- plugin's preferences, per catalog), so the user may move them; a deleted one comes back.
+-- plugin's preferences, per catalog), so the user may move them. The hub first takes in
+-- what the user renamed or deleted in Lightroom (safelight.collections_state).
 function Catalog.safelightCollections(params)
     if type(params.set) ~= "string" or params.set == "" or type(params.names) ~= "table" then
         error("set and names are required")

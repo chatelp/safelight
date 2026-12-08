@@ -9,7 +9,7 @@ what they did recently, and lets the user change settings and set things up.
 |---|---|
 | `Package.swift` | Swift package: `SafelightCore` (logic, tested) and `Safelight` (the app) |
 | `Sources/SafelightCore/` | Hub API client and models, activity wording, AI client configuration, running the hub (`HubHost`), plugin install |
-| `Sources/Safelight/` | `SafelightApp` (menu bar entry, windows), `AppModel` (state, polling, actions), `StatusView` (popover), `MainWindow` and `LibraryModel` (the main window), `HistoryView` and `HistoryModel` (its History page) |
+| `Sources/Safelight/` | `SafelightApp` (menu bar entry, windows), `AppModel` (state, polling, actions), `StatusView` (popover), `MainWindow` and `LibraryModel` (the main window), `HistoryView` and `HistoryModel` (its History page), `ConnectionView` (its Connection page), `SettingsView` (the Settings window) |
 | `Tests/SafelightCoreTests/` | Swift Testing tests |
 | `Design/` | Icons, menu bar template images, colors (see [docs/DESIGN.md](../docs/DESIGN.md)) |
 

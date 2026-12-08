@@ -218,10 +218,11 @@ final class LibraryModel {
         }
     }
 
-    /// The number of photos in each list (for the popover), read from Lightroom.
+    /// The number of photos to check and to edit by hand (for the popover), read from
+    /// Lightroom.
     func refreshCounts() async {
         guard !sample, connected else { return }
-        for each in PhotoState.allCases {
+        for each in [PhotoState.toCheck, .byHand] {
             if let response = try? await api.photos(in: each, limit: 1), let page = response.result {
                 if counts[each] != page.total { loaded.remove(each) }
                 counts[each] = page.total

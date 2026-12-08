@@ -25,7 +25,7 @@ async def test_a_new_color_in_settings_recolors_safelight_s_photos(safelight_hom
         assert catalog.photos[a]["safelight_label"] == "red"
         assert catalog.photos[b]["label"] == "green" and catalog.photos[c]["label"] == "purple"
         page = await client._call_hub("GET", "/v1/history?show=all", None, 5, None)
-        assert "Gave Safelight's photos its new color" in [e["title"] for e in page["entries"]]
+        assert "Recolored the photos in Safelight's lists" in [e["title"] for e in page["entries"]]
 
 
 async def test_collections_renamed_or_deleted_in_lightroom_change_the_settings(
@@ -52,7 +52,34 @@ async def test_collections_renamed_or_deleted_in_lightroom_change_the_settings(
             "validated": "",
         }
         await _until(lambda: False, 0.4)
-        assert catalog.lightroom_collections["validated"] is None  # not made again
+        assert catalog.lightroom_collections.get("validated") is None  # not made again
+        # A name typed in Settings wins over Lightroom's for that name.
+        catalog.lightroom_collections["to_check"] = "Renamed again in Lightroom"
+        await client.settings({"collections": {"by_hand": "À reprendre"}})
+        assert await _until(lambda: catalog.lightroom_collections.get("by_hand") == "À reprendre")
+        assert await _until(
+            lambda: catalog.lightroom_collections.get("to_check") == "Renamed again in Lightroom"
+        )
+        assert (await names())["to_check"] in ("Renamed again in Lightroom",)
         # A name typed in Settings later makes it again.
         await client.settings({"collections": {"validated": "Validated"}})
-        assert await _until(lambda: catalog.lightroom_collections["validated"] == "Validated")
+        assert await _until(lambda: catalog.lightroom_collections.get("validated") == "Validated")
+
+
+async def test_a_hub_started_later_still_follows_what_changed_in_lightroom(tmp_path):
+    first = hub_module.Hub(collections_path=tmp_path / "collections.json")
+    first._set_pushed(dict(first.settings.collections))
+    later = hub_module.Hub(collections_path=tmp_path / "collections.json")
+    state = {
+        "validated": {"deleted": True},
+        "to_check": {"name": "Mine"},
+        "set": {"name": "Safelight"},
+    }
+
+    async def internal(command, params):
+        return {"state": "succeeded", "result": {"collections": state}}
+
+    later._internal = internal
+    await later._follow_collections()
+    assert later.settings.collections["validated"] == ""
+    assert later.settings.collections["to_check"] == "Mine"

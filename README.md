@@ -81,12 +81,12 @@ Cursor, Codex ──┘                (on your Mac only)        ▲
                                          ▲            connects when Lightroom opens
                                          │ runs it
                                   Safelight app: status, approvals, photos to check,
-                                  preferences, setup
+                                  settings, connection
 ```
 
 - The **Safelight app** lives in the menu bar and the Dock. While it is open it runs
   the hub, shows what is connected and what the AI is doing, asks you to approve big
-  changes, lists the photos to check, and holds your preferences. AI assistants open it
+  changes, lists the photos to check, and holds your settings. AI assistants open it
   when they need it; without it, they start the hub alone.
 - The **connector** is what the AI assistant starts: it offers Safelight's tools to
   the assistant (through MCP, the standard way assistants use tools) and passes each

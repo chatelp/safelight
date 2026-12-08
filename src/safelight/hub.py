@@ -59,7 +59,7 @@ from .protocol import (
     ErrorCode,
     JobState,
 )
-from .settings import LEGACY_LABEL, Settings
+from .settings import LEGACY_LABEL, MAX_COLLECTION_NAME, Settings
 
 LOGGER = logging.getLogger("safelight.hub")
 
@@ -236,6 +236,7 @@ class Hub:
         review_path: Path | None = None,
         history_path: Path | None = None,
         changes_path: Path | None = None,
+        collections_path: Path | None = None,
         policies: dict[str, CommandPolicy] | None = None,
         connected_grace_s: float = CONNECTED_GRACE_S,
         delivery_timeout_s: float = DELIVERY_TIMEOUT_S,
@@ -262,8 +263,9 @@ class Hub:
         # Safelight's own upkeep in the catalog (see `_upkeep`).
         self._upkeep_task: asyncio.Task[None] | None = None
         self._collections_for: tuple[str | None, str] | None = None
-        # The names last given to Lightroom (from the settings, or taken from Lightroom).
-        self._pushed_names: str | None = None
+        # The names last given to Lightroom (see `_follow_collections`), kept on disk.
+        self.collections_path = collections_path
+        self._pushed: dict[str, str] | None = None
         self._next_collections = 0.0
         self._next_tidy = 0.0
         self._app_seen: float | None = None
@@ -991,22 +993,23 @@ class Hub:
         """Keeps Safelight's smart collections as the settings name them (once per
         Lightroom session or change), and every half minute takes Safelight's color off
         the photos the user validated, and those photos off the list of photos to check."""
-        names = json.dumps(self.settings.collections, sort_keys=True)
-        wanted = (self.plugin.session_id, names)
-        if wanted != self._collections_for and names == self._pushed_names:
-            # Same names, new Lightroom session: first take in what the user renamed or
-            # deleted in Lightroom meanwhile, so it is not undone.
-            await self._follow_collections()
-            wanted = (self.plugin.session_id, json.dumps(self.settings.collections, sort_keys=True))
+        wanted = (self.plugin.session_id, json.dumps(self.settings.collections, sort_keys=True))
         if wanted != self._collections_for and now >= self._next_collections:
+            # First take in what the user renamed or deleted in Lightroom since the names
+            # were last given to it (also while the hub was away), so it is not undone.
+            await self._follow_collections()
             names = dict(self.settings.collections)
+            pushed = dict(names)
             params = {"set": names.pop("set"), "names": names}
             outcome = await self._internal("safelight.collections", params)
             if outcome is None:
                 return
             if outcome["state"] == JobState.SUCCEEDED:
-                self._collections_for = wanted
-                self._pushed_names = wanted[1]
+                self._collections_for = (
+                    self.plugin.session_id,
+                    json.dumps(pushed, sort_keys=True),
+                )
+                self._set_pushed(pushed)
             else:  # an older plugin, or Lightroom busy: tried again later
                 self._next_collections = now + UPKEEP_BACKOFF_S
                 LOGGER.warning("Safelight's collections: %s", outcome.get("error"))
@@ -1060,7 +1063,7 @@ class Hub:
                     "state": JobState.SUCCEEDED,
                     "client": HUB_CLIENT,
                     "command": "safelight.tidy",
-                    "title": "Gave Safelight's photos its new color",
+                    "title": "Recolored the photos in Safelight's lists",
                     "photos": len(recolored),
                 },
                 {"params": {}, "photos": recolored, "changes": []},
@@ -1070,33 +1073,58 @@ class Hub:
 
     async def _follow_collections(self) -> None:
         """A Safelight collection renamed in Lightroom takes its new name in the settings;
-        one deleted there gets no name, so Safelight does not create it again."""
+        one deleted there gets no name, so Safelight does not create it again. Per name, a
+        change made in Settings since the names were last given to Lightroom wins."""
+        base = self._pushed_names
+        if base is None:
+            return  # never given to Lightroom from here: the settings' names win
         outcome = await self._internal("safelight.collections_state", {})
         if outcome is None or outcome.get("state") != JobState.SUCCEEDED:
             return  # an older plugin, or Lightroom busy: tried again at the next upkeep
         found = (outcome.get("result") or {}).get("collections")
         if not isinstance(found, dict):
             return  # none known yet (an empty answer comes as a list)
-        names = dict(self.settings.collections)
-        deleted_set = isinstance(found.get("set"), dict) and found["set"].get("deleted")
+        current = dict(self.settings.collections)  # read after the wait: the user may have saved
+        merged = dict(current)
         for key, item in found.items():
-            if key not in names or not isinstance(item, dict):
+            if key not in current or not isinstance(item, dict):
                 continue
-            if item.get("deleted") or (deleted_set and key != "set"):
+            if current[key] != base.get(key):
+                continue  # changed in Settings meanwhile: given to Lightroom next
+            if item.get("deleted"):
                 if key != "set":  # the set keeps its name: it needs one
-                    names[key] = ""
-            elif isinstance(item.get("name"), str) and item["name"].strip():
-                names[key] = item["name"].strip()[:60]
-        if names == self.settings.collections:
+                    merged[key] = ""
+                continue
+            name = item.get("name")
+            if isinstance(name, str) and 0 < len(name.strip()) <= MAX_COLLECTION_NAME:
+                merged[key] = name.strip()
+        if merged == current:
             return
         try:
-            self.update_settings({"collections": names})
-        except ValueError:
-            LOGGER.warning("Safelight's collections as renamed in Lightroom: %s", names)
+            self.update_settings({"collections": merged})
+        except ValueError:  # two collections given the same name in Lightroom
+            LOGGER.warning("Safelight's collections as renamed in Lightroom: %s", merged)
             return
-        # Lightroom already has these names: nothing to push back.
-        self._pushed_names = json.dumps(self.settings.collections, sort_keys=True)
-        self._collections_for = (self.plugin.session_id, self._pushed_names)
+        if current == base:  # nothing else waits to be given to Lightroom
+            self._set_pushed(merged)
+            self._collections_for = (self.plugin.session_id, json.dumps(merged, sort_keys=True))
+
+    @property
+    def _pushed_names(self) -> dict[str, str] | None:
+        if self._pushed is None and self.collections_path and self.collections_path.exists():
+            with contextlib.suppress(OSError, ValueError):
+                data = json.loads(self.collections_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    self._pushed = {k: v for k, v in data.items() if isinstance(v, str)}
+        return self._pushed
+
+    def _set_pushed(self, names: dict[str, str]) -> None:
+        """The names last given to Lightroom, kept on disk: a hub started later still
+        knows what the user changed in Lightroom since."""
+        self._pushed = dict(names)
+        if self.collections_path:
+            with contextlib.suppress(OSError):
+                self.collections_path.write_text(json.dumps(names), encoding="utf-8")
 
     def _color_commands(self, result: dict[str, Any]) -> None:
         """What the user did in Lightroom with Safelight's colors (safelight.tidy), in
@@ -1408,6 +1436,7 @@ class HubServer:
             review_path=home / "review.json",
             history_path=home / "history",
             changes_path=home / "changes",
+            collections_path=home / "collections.json",
         )
         self.hub.host = host
         # The app passes its own process id: if the app goes away without stopping the

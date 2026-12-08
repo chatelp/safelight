@@ -789,9 +789,11 @@ class FakeCatalog:
         changed = self.safelight_set != {"set": params["set"], **params["names"]}
         self.safelight_set = {"set": params["set"], **params["names"]}
         wanted = {k: v for k, v in params["names"].items() if isinstance(v, str) and v}
-        if wanted or self.lightroom_collections.get("set"):
+        has_set = self.lightroom_collections.get("set")
+        # Like the plugin, which keeps the ids of the collections it was given only.
+        self.lightroom_collections = dict(wanted)
+        if wanted or has_set:
             self.lightroom_collections["set"] = params["set"]  # made only to hold one
-        self.lightroom_collections.update(wanted)
         ids = {"set": 100, **{key: 101 + i for i, key in enumerate(params["names"])}}
         return {"changed": changed, "ids": ids}
 

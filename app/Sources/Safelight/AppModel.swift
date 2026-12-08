@@ -21,18 +21,18 @@ enum Presence: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .both: "The lamp stays in the menu bar and Safelight stays in the Dock, even with its window closed."
-        case .menuBar: "Safelight shows in the Dock only while its window is open."
-        case .dock: "No lamp in the menu bar: approvals come as notifications and in the window."
+        case .both: "The Safelight icon stays in the menu bar and in the Dock, even with the window closed."
+        case .menuBar: "Safelight shows in the Dock only while one of its windows is open."
+        case .dock: "No icon in the menu bar: approvals come as notifications and in the window."
         }
     }
 
     /// What it does, said inside a sentence.
     private var aside: String {
         switch self {
-        case .both: "the lamp in the menu bar and Safelight in the Dock, even with its window closed"
-        case .menuBar: "Safelight shows in the Dock only while its window is open"
-        case .dock: "no lamp in the menu bar; approvals come as notifications and in the window"
+        case .both: "the Safelight icon in the menu bar and in the Dock, even with the window closed"
+        case .menuBar: "Safelight shows in the Dock only while one of its windows is open"
+        case .dock: "no icon in the menu bar; approvals come as notifications and in the window"
         }
     }
 
@@ -64,8 +64,12 @@ final class AppModel {
             applyPresence()
         }
     }
-    /// The main window is open (with Menu Bar Only, Safelight is in the Dock only then).
+    /// The main window or Settings is open (with Menu Bar Only, Safelight is in the Dock
+    /// only then).
     var mainWindowOpen = false {
+        didSet { applyPresence() }
+    }
+    var settingsWindowOpen = false {
         didSet { applyPresence() }
     }
 
@@ -413,10 +417,11 @@ final class AppModel {
     // MARK: Menu bar and Dock
 
     func applyPresence() {
-        let policy: NSApplication.ActivationPolicy = presence == .menuBar && !mainWindowOpen ? .accessory : .regular
+        let windowOpen = mainWindowOpen || settingsWindowOpen
+        let policy: NSApplication.ActivationPolicy = presence == .menuBar && !windowOpen ? .accessory : .regular
         guard NSApp != nil, NSApp.activationPolicy() != policy else { return }
         NSApp.setActivationPolicy(policy)
-        if policy == .regular, mainWindowOpen { NSApp.activate() }
+        if policy == .regular, windowOpen { NSApp.activate() }
     }
 
     // MARK: Launch at login
