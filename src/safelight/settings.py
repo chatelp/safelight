@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .changes import DEFAULT_EXPOSURE_EV, DEFAULT_KINDS, KIND_IDS
+
 DEFAULT_CONFIRM_THRESHOLD = 50
 LABELS = ("red", "yellow", "green", "blue", "purple", "none")
 DEFAULT_CHANGE_LABEL = "purple"
@@ -22,9 +24,12 @@ DEFAULT_VALIDATED_LABEL = "none"
 DEFAULT_COLLECTIONS = {
     "set": "Safelight",
     "to_check": "To check",
-    "by_hand": "To straighten by hand",
+    "by_hand": "To edit by hand",
     "validated": "Validated",
 }
+# The name of the by-hand collection before it held every kind of correction.
+OLD_BY_HAND_NAME = "To straighten by hand"
+MAX_EXPOSURE_EV = 5.0
 MAX_COLLECTION_NAME = 60
 # The only color Safelight gave photos before it recorded its colors in the catalog.
 LEGACY_LABEL = "purple"
@@ -48,6 +53,10 @@ class Settings:
     # Names of Safelight's smart collections in Lightroom (set, to_check, by_hand,
     # validated); "" for a collection Safelight does not create.
     collections: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_COLLECTIONS))
+    # The kinds of change (changes.KINDS) that put a photo in To check; the others are in
+    # History only. Exposure counts from a change of `to_check_exposure` EV.
+    to_check: list[str] = field(default_factory=lambda: list(DEFAULT_KINDS))
+    to_check_exposure: float = DEFAULT_EXPOSURE_EV
     # Whether Safelight saves a snapshot before changing a photo's geometry.
     snapshots: bool = True
     # Lenses Lightroom names wrongly (adapted or manual lenses): what Lightroom reads, and
@@ -61,7 +70,12 @@ class Settings:
         except (OSError, ValueError):
             return cls()
         settings = cls()
-        settings.update(data if isinstance(data, dict) else {}, strict=False)
+        data = data if isinstance(data, dict) else {}
+        names = data.get("collections")
+        if isinstance(names, dict) and names.get("by_hand") == OLD_BY_HAND_NAME:
+            # Renamed with the list (the plugin renames the collection in Lightroom).
+            data = {**data, "collections": {**names, "by_hand": DEFAULT_COLLECTIONS["by_hand"]}}
+        settings.update(data, strict=False)
         return settings
 
     def update(self, changes: dict[str, Any], *, strict: bool = True) -> None:
@@ -91,6 +105,18 @@ class Settings:
             setattr(self, key, value)
         elif key == "collections":
             self.collections = _collections(value, self.collections)
+        elif key == "to_check":
+            if not isinstance(value, list) or not all(v in KIND_IDS for v in value):
+                raise ValueError(f"to_check must list some of {', '.join(KIND_IDS)}")
+            self.to_check = [k for k in KIND_IDS if k in value]
+        elif key == "to_check_exposure":
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not 0 < value <= MAX_EXPOSURE_EV
+            ):
+                raise ValueError(f"to_check_exposure must be between 0 and {MAX_EXPOSURE_EV} EV")
+            self.to_check_exposure = round(float(value), 2)
         elif key == "snapshots":
             if not isinstance(value, bool):
                 raise ValueError("snapshots must be true or false")

@@ -98,6 +98,8 @@ public struct HubSettings: Decodable, Sendable, Equatable {
         public var snapshots: Bool?
         public var lensNames: [LensName]?
         public var collections: Collections?
+        public var toCheck: [String]?
+        public var toCheckExposure: Double?
 
         public init(
             confirmThreshold: Int? = nil,
@@ -107,7 +109,9 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             validatedLabel: String? = nil,
             snapshots: Bool? = nil,
             lensNames: [LensName]? = nil,
-            collections: Collections? = nil
+            collections: Collections? = nil,
+            toCheck: [String]? = nil,
+            toCheckExposure: Double? = nil
         ) {
             self.confirmThreshold = confirmThreshold
             self.readOnly = readOnly
@@ -117,6 +121,8 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             self.snapshots = snapshots
             self.lensNames = lensNames
             self.collections = collections
+            self.toCheck = toCheck
+            self.toCheckExposure = toCheckExposure
         }
 
         /// The same change applied to settings shown before the hub answers.
@@ -130,6 +136,8 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             if let snapshots { result.snapshots = snapshots }
             if let lensNames { result.lensNames = lensNames }
             if let collections { result.collections = collections }
+            if let toCheck { result.toCheck = toCheck }
+            if let toCheckExposure { result.toCheckExposure = toCheckExposure }
             return result
         }
     }
@@ -156,7 +164,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
         public init(
             set: String = "Safelight",
             toCheck: String = "To check",
-            byHand: String = "To straighten by hand",
+            byHand: String = "To edit by hand",
             validated: String = "Validated"
         ) {
             self.set = set
@@ -167,6 +175,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
     }
 
     public static let labels = ["none", "red", "yellow", "green", "blue", "purple"]
+
 
     public var confirmThreshold: Int
     public var readOnly: Bool
@@ -180,14 +189,20 @@ public struct HubSettings: Decodable, Sendable, Equatable {
     /// Whether Safelight saves a snapshot before changing a photo's geometry.
     public var snapshots: Bool
     public var lensNames: [LensName]
+    /// The kinds of change (`ChangeKind`) that put a photo in To check; Exposure counts
+    /// from a change of `toCheckExposure` EV.
+    public var toCheck: [String]
+    public var toCheckExposure: Double
     /// False for hubs before 0.2, which know only the first two settings.
     public var hasPreferences: Bool
     /// False for hubs without colors per state and collections.
     public var hasStates: Bool
+    /// False for hubs without the To Check list.
+    public var hasToCheck: Bool
 
     private enum CodingKeys: String, CodingKey {
         case confirmThreshold, readOnly, changeLabel, byHandLabel, validatedLabel, snapshots
-        case lensNames, collections
+        case lensNames, collections, toCheck, toCheckExposure
     }
 
     public init(
@@ -199,8 +214,11 @@ public struct HubSettings: Decodable, Sendable, Equatable {
         snapshots: Bool = true,
         lensNames: [LensName] = [],
         collections: Collections = Collections(),
+        toCheck: [String] = ChangeKind.defaults,
+        toCheckExposure: Double = 0.5,
         hasPreferences: Bool = true,
-        hasStates: Bool = true
+        hasStates: Bool = true,
+        hasToCheck: Bool = true
     ) {
         self.confirmThreshold = confirmThreshold
         self.readOnly = readOnly
@@ -210,8 +228,11 @@ public struct HubSettings: Decodable, Sendable, Equatable {
         self.snapshots = snapshots
         self.lensNames = lensNames
         self.collections = collections
+        self.toCheck = toCheck
+        self.toCheckExposure = toCheckExposure
         self.hasPreferences = hasPreferences
         self.hasStates = hasStates
+        self.hasToCheck = hasToCheck
     }
 
     // Hubs before 0.2 send only the first two settings.
@@ -226,8 +247,11 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             snapshots: try container.decodeIfPresent(Bool.self, forKey: .snapshots) ?? true,
             lensNames: try container.decodeIfPresent([LensName].self, forKey: .lensNames) ?? [],
             collections: try container.decodeIfPresent(Collections.self, forKey: .collections) ?? Collections(),
+            toCheck: try container.decodeIfPresent([String].self, forKey: .toCheck) ?? ChangeKind.defaults,
+            toCheckExposure: try container.decodeIfPresent(Double.self, forKey: .toCheckExposure) ?? 0.5,
             hasPreferences: container.contains(.changeLabel),
-            hasStates: container.contains(.byHandLabel)
+            hasStates: container.contains(.byHandLabel),
+            hasToCheck: container.contains(.toCheck)
         )
     }
 }

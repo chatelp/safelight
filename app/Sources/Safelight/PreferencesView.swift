@@ -5,14 +5,27 @@ import SwiftUI
 /// without being told (they live in the hub's settings.json).
 struct PreferencesView: View {
     @Bindable var model: AppModel
+    /// One tab only, without the tab bar (to render it to an image, which can't draw tabs).
+    var only: Tab?
+
+    enum Tab { case general, toCheck }
     @State private var newLightroomName = ""
     @State private var newRealName = ""
     @State private var names: HubSettings.Collections?
 
     var body: some View {
         Group {
-            if let settings = model.settings, settings.hasPreferences {
-                form(settings)
+            if let settings = model.settings, settings.hasPreferences, let only {
+                if only == .toCheck { toCheckForm(settings) } else { form(settings) }
+            } else if let settings = model.settings, settings.hasPreferences {
+                TabView {
+                    form(settings)
+                        .tabItem { Label("General", systemImage: "gearshape") }
+                    if settings.hasToCheck {
+                        toCheckForm(settings)
+                            .tabItem { Label("To Check", systemImage: "eye") }
+                    }
+                }
             } else if model.status != nil {
                 Text("This Safelight hub is too old for these preferences. Restart the hub from the Safelight menu.")
                     .foregroundStyle(.secondary)
@@ -34,7 +47,7 @@ struct PreferencesView: View {
             section("Photos Safelight changes", systemImage: "paintpalette") {
                 colorRow("Changed by Safelight, to check", settings.changeLabel) { model.setChangeLabel($0) }
                 if settings.hasStates {
-                    colorRow("To straighten by hand", settings.byHandLabel) { model.setByHandLabel($0) }
+                    colorRow("To edit by hand", settings.byHandLabel) { model.setByHandLabel($0) }
                     colorRow("When you validate a photo", settings.validatedLabel, none: "Remove the color") {
                         model.setValidatedLabel($0)
                     }
@@ -91,6 +104,47 @@ struct PreferencesView: View {
         .padding(20)
     }
 
+    /// The kinds of change that put a photo in To check (Settings, To Check).
+    private func toCheckForm(_ settings: HubSettings) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            note("A photo goes to To check when Safelight makes one of these changes. Other changes are in History only.")
+            ForEach(ChangeKind.allCases) { kind in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(kind.title)
+                        if let detail = kind == .exposure
+                            ? "A change of \(Self.ev(settings.toCheckExposure)) or more" : kind.detail {
+                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if kind == .exposure {
+                        Stepper(Self.ev(settings.toCheckExposure), value: Binding(
+                            get: { settings.toCheckExposure },
+                            set: { model.setToCheckExposure($0) }
+                        ), in: 0.1...5, step: 0.1)
+                        .monospacedDigit()
+                        .fixedSize()
+                    }
+                    Toggle(kind.title, isOn: Binding(
+                        get: { settings.toCheck.contains(kind.rawValue) },
+                        set: { model.setToCheck(kind, $0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+            }
+            note("A photo already in To check stays there until you validate or revert it.")
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+    }
+
+    private static func ev(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(1))) + " EV"
+    }
+
     private func colorRow(
         _ title: String, _ value: String, none: String = "None", set: @escaping (String) -> Void
     ) -> some View {
@@ -116,7 +170,7 @@ struct PreferencesView: View {
             note("Safelight keeps these smart collections in Lightroom's Collections panel, filled from its fields. With an empty name, Safelight does not create that collection; one it made before stays until you delete it in Lightroom.")
             nameRow("Collection set", text: draft.set)
             nameRow("To check", text: draft.toCheck)
-            nameRow("To straighten by hand", text: draft.byHand)
+            nameRow("To edit by hand", text: draft.byHand)
             nameRow("Validated", text: draft.validated)
             HStack {
                 Spacer()

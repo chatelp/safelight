@@ -228,6 +228,18 @@ final class AppModel {
         save(.init(validatedLabel: value))
     }
 
+    /// Whether a kind of change puts a photo in To check.
+    func setToCheck(_ kind: ChangeKind, _ on: Bool) {
+        guard var kinds = settings?.toCheck else { return }
+        kinds.removeAll { $0 == kind.rawValue }
+        if on { kinds.append(kind.rawValue) }
+        save(.init(toCheck: ChangeKind.allCases.map(\.rawValue).filter { kinds.contains($0) }))
+    }
+
+    func setToCheckExposure(_ value: Double) {
+        save(.init(toCheckExposure: min(5, max(0.1, (value * 10).rounded() / 10))))
+    }
+
     func setCollections(_ value: HubSettings.Collections) {
         let trimmed = HubSettings.Collections(
             set: value.set.trimmingCharacters(in: .whitespaces),

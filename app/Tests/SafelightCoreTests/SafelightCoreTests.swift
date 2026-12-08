@@ -21,7 +21,7 @@ private func decode<T: Decodable>(_: T.Type, _ json: String) throws -> T {
     #expect(status.plugin.connected)
     #expect(status.plugin.lightroomVersion == "16.0.1")
     #expect(status.clients.first?.name == "claude-ai")
-    #expect(status.settings == HubSettings(confirmThreshold: 50, readOnly: false, hasPreferences: false, hasStates: false))
+    #expect(status.settings == HubSettings(confirmThreshold: 50, readOnly: false, hasPreferences: false, hasStates: false, hasToCheck: false))
 }
 
 @Test func decodesApprovalsAndTheirActivity() throws {
@@ -102,7 +102,7 @@ private func decode<T: Decodable>(_: T.Type, _ json: String) throws -> T {
     let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     #expect(Set(object?.keys.map { $0 } ?? []) == ["by_hand_label", "collections"])
     let sent = object?["collections"] as? [String: String]
-    #expect(sent == ["set": "Safelight", "to_check": "À vérifier", "by_hand": "To straighten by hand", "validated": "Validated"])
+    #expect(sent == ["set": "Safelight", "to_check": "À vérifier", "by_hand": "To edit by hand", "validated": "Validated"])
 }
 
 // MARK: AI client configuration
@@ -267,7 +267,7 @@ private func temporaryHome() throws -> URL {
 
 @Test func listsAreNamedLikeTheirCollectionsInLightroom() {
     var settings = HubSettings()
-    #expect(PhotoState.byHand.title(settings) == "To straighten by hand")
+    #expect(PhotoState.byHand.title(settings) == "To edit by hand")
     settings.collections.toCheck = "À vérifier"
     settings.collections.validated = ""
     #expect(PhotoState.toCheck.title(settings) == "À vérifier")
@@ -329,4 +329,37 @@ private func temporaryHome() throws -> URL {
     let now = Date()
     #expect(HistoryText.day(now, now: now, calendar: calendar) == "Today")
     #expect(HistoryText.day(now.addingTimeInterval(-86_400), now: now, calendar: calendar) == "Yesterday")
+}
+
+@Test func readsSafelightsListsAndTheToCheckSettings() throws {
+    let photo = try HubAPI.decoder.decode(
+        PhotoSummary.self,
+        from: Data(#"{"uuid": "A", "to_check": "Geometry, white balance", "to_edit": "Exposure"}"#.utf8)
+    )
+    #expect(photo.kindsToCheck == [.geometry, .whiteBalance])
+    #expect(photo.kindsToEdit == [.exposure])
+    #expect(ChangeKind.geometry.byHand == "Straighten")
+    let settings = try HubAPI.decoder.decode(
+        HubSettings.self,
+        from: Data(#"{"confirm_threshold": 50, "read_only": false, "change_label": "purple", "by_hand_label": "yellow", "to_check": ["geometry", "tone"], "to_check_exposure": 0.8}"#.utf8)
+    )
+    #expect(settings.toCheck == ["geometry", "tone"] && settings.toCheckExposure == 0.8 && settings.hasToCheck)
+    let changes = try HubAPI.decoder.decode(
+        PhotoChanges.self,
+        from: Data(#"{"uuid": "A", "kinds": ["Geometry"], "values": [{"key": "CropTop", "label": "Crop top", "before": "0.000", "after": "0.020"}], "clients": ["claude-ai"], "can_revert": true, "cannot_revert": []}"#.utf8)
+    )
+    #expect(changes.canRevert && changes.values.first?.after == "0.020")
+}
+
+@Test func readsRevertAnswersAsThePluginWritesThem() throws {
+    // Lua's JSON writes an empty table as [], also where an object is meant.
+    let empty = try HubAPI.decoder.decode(
+        MetadataResult.self,
+        from: Data(#"{"requested": 1, "updated": 1, "reverted": ["A"], "kept": [], "failures": []}"#.utf8)
+    )
+    #expect(empty.reverted == ["A"] && empty.kept == nil && empty.failures == [])
+    let kept = try HubAPI.decoder.decode(
+        MetadataResult.self, from: Data(#"{"updated": 1, "kept": {"A": ["Tint", "Temperature"]}}"#.utf8)
+    )
+    #expect(kept.kept?["A"] == ["Tint", "Temperature"])
 }

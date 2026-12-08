@@ -2,8 +2,7 @@ import AppKit
 import SafelightCore
 import SwiftUI
 
-/// The main window: Safelight's lists of photos (to check, to straighten by hand,
-/// validated), with Lightroom's previews and an inspector. Layout and wording follow
+/// The main window: Safelight's lists of photos (to check, to edit by hand, validated), with Lightroom's previews and an inspector. Layout and wording follow
 /// docs/DESIGN.md: system controls and colors, amber only for live state, plain words.
 struct MainWindow: View {
     @Bindable var library: LibraryModel
@@ -33,6 +32,10 @@ struct MainWindow: View {
                     ToolbarItemGroup(placement: .principal) {
                         HistoryToolbar(history: library.history)
                     }
+                } else if library.state == .toCheck {
+                    ToolbarItem(placement: .principal) {
+                        KindMenu(library: library)
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -53,17 +56,25 @@ struct MainWindow: View {
         }
         .onDisappear { library.windowDisappeared() }
         .confirmationDialog(
-            "Validate \(library.pendingValidation?.affected ?? 0) photos?",
+            "\(library.pendingAction?.action.verb ?? "Change") \(library.pendingAction?.affected ?? 0) photos?",
             isPresented: Binding(
-                get: { library.pendingValidation != nil },
-                set: { if !$0 { library.pendingValidation = nil } }
+                get: { library.pendingAction != nil },
+                set: { if !$0 { library.pendingAction = nil } }
             ),
-            presenting: library.pendingValidation
+            presenting: library.pendingAction
         ) { pending in
-            Button("Validate \(pending.affected) Photos") { library.confirmPendingValidation() }
-            Button("Cancel", role: .cancel) { library.pendingValidation = nil }
+            Button(pending.action.button(pending.affected)) { library.confirmPendingAction() }
+            Button("Cancel", role: .cancel) { library.pendingAction = nil }
         } message: { pending in
-            Text((pending.reason.map { $0 + " " } ?? "") + "Safelight won't change their edits again.")
+            Text((pending.reason.map { $0 + " " } ?? "") + Self.consequence(pending.action))
+        }
+    }
+
+    static func consequence(_ action: LibraryModel.Action) -> String {
+        switch action {
+        case .validate: "Safelight won't change their edits again."
+        case .revert: "Safelight puts back what it changed, as it was before. The photos go to To edit by hand."
+        case .markDone: "The photos leave To edit by hand."
         }
     }
 
@@ -141,7 +152,7 @@ extension PhotoState {
     var symbol: String {
         switch self {
         case .toCheck: "eye"
-        case .byHand: "perspective"
+        case .byHand: "hand.draw"
         case .validated: "checkmark.circle"
         }
     }
@@ -224,7 +235,7 @@ private struct Banners: View {
         if !library.connected {
             return "Lightroom Classic is closed. These are the previews Safelight kept. Open Lightroom Classic to validate photos or show them there."
         }
-        if library.readOnly { return "Read-only mode is on. Turn it off in the Safelight menu to validate photos." }
+        if library.readOnly { return "Read-only mode is on. Turn it off in the Safelight menu to change photos." }
         return nil
     }
 
@@ -288,7 +299,7 @@ private struct PhotoCell: View {
                 }
             Text(photo.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
             if state == .toCheck {
-                Text(library.reason(photo.uuid) ?? "Straightened by Safelight")
+                Text(library.reason(photo.uuid) ?? KindText.changed(photo.kindsToCheck))
                     .font(.caption)
                     .foregroundStyle(library.reason(photo.uuid) == nil ? .secondary : .primary)
                     .lineLimit(2, reservesSpace: true)
@@ -302,7 +313,9 @@ private struct PhotoCell: View {
             Button("Show in Lightroom") { library.showInLightroom(ids) }
                 .disabled(!library.connected)
             if state == .toCheck {
-                Button(ids.count > 1 ? "Validate \(ids.count) Photos" : "Validate") { library.validate(ids) }
+                Button(LibraryModel.Action.validate.button(ids.count)) { library.validate(ids) }
+                    .disabled(!library.canChange)
+                Button(LibraryModel.Action.revert.button(ids.count)) { library.revert(ids) }
                     .disabled(!library.canChange)
             }
         }
@@ -321,6 +334,7 @@ private struct PhotoCell: View {
     private var accessibility: String {
         var parts = [photo.displayName]
         if let label = photo.label { parts.append("\(label) label") }
+        if state == .toCheck, !photo.kindsToCheck.isEmpty { parts.append(KindText.changed(photo.kindsToCheck)) }
         if let reason = library.reason(photo.uuid) { parts.append(reason) }
         return parts.joined(separator: ", ")
     }
@@ -377,9 +391,12 @@ private struct ByHandList: View {
             ForEach(library.photos) { photo in
                 HStack(spacing: 14) {
                     Thumbnail(image: library.preview(photo.uuid), label: photo.label).frame(width: 110)
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(photo.displayName)
-                        Text(library.reason(photo.uuid) ?? "Straighten it in Lightroom (Transform, Guided), then set its Geometry field to Corrected by you.")
+                        HStack(spacing: 4) {
+                            ForEach(photo.kindsToEdit) { kind in Chip { Text(kind.byHand) } }
+                        }
+                        Text(library.reason(photo.uuid) ?? KindText.byHand(photo.kindsToEdit))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -389,13 +406,52 @@ private struct ByHandList: View {
                         library.showInLightroom([photo.uuid])
                     }
                     .disabled(!library.connected)
+                    Button(LibraryModel.Action.markDone.verb, systemImage: "checkmark") {
+                        library.markDone([photo.uuid])
+                    }
+                    .disabled(!library.canChange)
                 }
                 .padding(.vertical, 4)
             }
-            Text("A photo leaves this list once its Geometry field says Corrected by you (Lightroom's Metadata panel).")
+            if library.hasMore {
+                Button("Load More") { library.loadMore() }
+                    .frame(maxWidth: .infinity)
+            }
+            Text("Mark as Done records that you made the correction yourself: Safelight leaves that part of the photo alone, and the photo leaves this list. Taking Safelight's \(PhotoState.byHand.label(library.app.settings)) off in Lightroom does the same.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+/// The All Changes menu of To check: only the photos with one kind of change.
+private struct KindMenu: View {
+    @Bindable var library: LibraryModel
+
+    var body: some View {
+        Menu(library.kind?.word ?? "All Changes") {
+            Button("All Changes") { library.kind = nil }
+            if !library.kindsToCheck.isEmpty { Divider() }
+            ForEach(library.kindsToCheck) { kind in
+                Button(kind.word) { library.kind = kind }
+            }
+        }
+        .fixedSize()
+        .help("Show the photos with one kind of change")
+    }
+}
+
+/// Kinds of change in plain words.
+enum KindText {
+    static func changed(_ kinds: [ChangeKind]) -> String {
+        kinds.isEmpty ? "Changed by Safelight" : kinds.map(\.word).joined(separator: " · ")
+    }
+
+    static func byHand(_ kinds: [ChangeKind]) -> String {
+        if kinds == [.geometry] {
+            return "Straighten it in Lightroom (Transform, Guided), then mark it as done."
+        }
+        return "Make this correction in Lightroom, then mark it as done."
     }
 }
 
@@ -435,15 +491,15 @@ private struct EmptyList: View {
     private var title: String {
         switch state {
         case .toCheck: "Nothing to check"
-        case .byHand: "Nothing to straighten by hand"
+        case .byHand: "Nothing to edit by hand"
         case .validated: "No validated photos"
         }
     }
 
     private var detail: String {
         switch state {
-        case .toCheck: "Photos Safelight straightens show up here until you validate them."
-        case .byHand: "Photos Safelight leaves to you show up here."
+        case .toCheck: "Photos with a visible change by Safelight show up here until you validate them."
+        case .byHand: "Photos you reverted, and those Safelight leaves to you, show up here."
         case .validated: "Photos you validate show up here. Safelight never changes their edits."
         }
     }
@@ -474,6 +530,9 @@ private struct Inspector: View {
                 actions(photos.map(\.uuid)).padding(14).background(.bar)
             }
         }
+        .task(id: photos.count == 1 ? photos.first?.uuid : nil) {
+            if photos.count == 1, let uuid = photos.first?.uuid { library.loadChanges(uuid) }
+        }
     }
 
     @ViewBuilder private func single(_ photo: PhotoSummary) -> some View {
@@ -482,9 +541,36 @@ private struct Inspector: View {
         if let reason = library.reason(photo.uuid) {
             field("Why check it") { Text(reason) }
         }
+        let changes = library.changes[photo.uuid]
         field("What Safelight did") {
-            Text("Straightened it")
-            if let client = library.client(photo.uuid) {
+            if !photo.kindsToCheck.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(photo.kindsToCheck) { kind in Chip { Text(kind.word) } }
+                }
+            }
+            if let preset = changes?.preset {
+                Text("Applied the preset “\(preset)”")
+            }
+            if let values = changes?.values, !values.isEmpty {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
+                    ForEach(values.prefix(12), id: \.key) { value in
+                        GridRow {
+                            Text(value.label).foregroundStyle(.secondary)
+                            Text("\(value.before) → \(value.after)").monospacedDigit()
+                        }
+                    }
+                }
+                .font(.callout)
+                if values.count > 12 {
+                    Text("and \(values.count - 12) more settings").font(.caption).foregroundStyle(.secondary)
+                }
+            } else if changes != nil, photo.kindsToCheck == [.geometry] {
+                Text("Straightened it")
+            }
+            let clients = (changes?.clients ?? []).compactMap { ActivityText.clientName($0) }
+            if !clients.isEmpty {
+                Text("Asked by \(clients.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
+            } else if let client = library.client(photo.uuid) {
                 Text("Asked by \(client)").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -536,8 +622,23 @@ private struct Inspector: View {
             .disabled(!library.canChange)
             Text("Validate: the edits are good. Safelight won't change them again and takes its color off.")
                 .font(.caption).foregroundStyle(.secondary)
+            Button {
+                library.revert(ids)
+            } label: {
+                Text(LibraryModel.Action.revert.button(ids.count)).frame(maxWidth: .infinity)
+            }
+            .disabled(!library.canChange || !canRevert(ids))
+            Text(canRevert(ids)
+                ? "Revert: puts back what Safelight changed, as it was before. The photo goes to To edit by hand."
+                : "Safelight kept no values from before for this photo: use Lightroom's History panel.")
+                .font(.caption).foregroundStyle(.secondary)
         }
         .controlSize(.large)
+    }
+
+    /// Revert needs the values from before; unknown until read (then allowed: the hub says).
+    private func canRevert(_ ids: [String]) -> Bool {
+        ids.count > 1 || ids.allSatisfy { library.changes[$0]?.canRevert ?? true }
     }
 
     private func field(_ title: String, @ViewBuilder content: () -> some View) -> some View {

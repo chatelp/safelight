@@ -17,7 +17,9 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
 
+from ..changes import KINDS, same
 from ..policy import EDITING_COMMANDS, VALIDATED_ERROR
+from ..upright import RESET_SETTINGS
 from .fake_plugin import CommandError, Handler, Progress
 
 # The parameters each plugin command accepts, shared with the plugin's router.
@@ -102,6 +104,8 @@ class FakeCatalog:
                 "geometry_by": None,
                 "reject_reason": None,
                 "safelight_label": None,
+                "to_check": None,
+                "to_edit": None,
                 "focal_length_mm": [24, 35, 35, 50, 70, 85, 24, 135][index % 8],
                 "aperture": [1.8, 2.8, 2.8, 4.0, 5.6, 1.4, 8.0, 2.0][index % 8],
             }
@@ -115,6 +119,7 @@ class FakeCatalog:
             {"id": 1, "name": "Portfolio", "kind": "collection", "photos": []}
         ]
         self.safelight_set: dict[str, str] | None = None
+        self.lists_migrated = False
 
     # -- helpers ----------------------------------------------------------------------------
 
@@ -148,6 +153,8 @@ class FakeCatalog:
             "geometry_by",
             "reject_reason",
             "safelight_label",
+            "to_check",
+            "to_edit",
             "focal_length_mm",
             "aperture",
         )
@@ -358,6 +365,11 @@ class FakeCatalog:
             return self._plan(photos, f"Apply preset to {len(photos)} photos")
         for photo in photos:
             photo["preset"] = (preset["name"], params.get("amount"))
+            # A preset changes settings, as in Lightroom.
+            if preset["uuid"] == "PRESET-2":
+                photo["settings"]["ConvertToGrayscale"] = True
+            else:
+                photo["settings"]["Contrast2012"] = 20
         return self._batch(photos, preset=preset["name"])
 
     async def snapshots_create(self, params: dict[str, Any], _: Progress) -> Any:
@@ -503,29 +515,264 @@ class FakeCatalog:
             ],
         }
 
-    async def tidy(self, params: dict[str, Any], _: Progress) -> Any:
-        """Like the plugin: validated photos lose the color Safelight gave them, and a
-        record of a color the user changed since is forgotten."""
-        changed = []
-        legacy = params["legacy_label"]
-        for photo in self.photos.values():
-            mine = photo.get("safelight_label")
-            if mine == "user":
-                continue  # the user's color
-            if mine and photo["label"] != mine:
-                photo["safelight_label"] = "user"
+    # -- Safelight's lists, like the plugin (Metadata.lua) --------------------------------
+
+    @staticmethod
+    def _changed_words(current: str | None, add: Any, remove: Any) -> str | None:
+        def words(text: Any) -> list[str]:
+            out: list[str] = []
+            for part in (text or "").split(",") if isinstance(text, str) else []:
+                word = part.strip()
+                if word and word.lower() not in (w.lower() for w in out):
+                    out.append(word)
+            return out
+
+        removed = {w.lower() for w in remove or [] if isinstance(w, str)}
+        kept = [w for w in words(current) if w.lower() not in removed]
+        for word in add or []:
+            if (
+                isinstance(word, str)
+                and word.strip()
+                and word.lower() not in (w.lower() for w in kept)
+            ):
+                kept.append(word.strip())
+        order = [k.word.lower() for k in KINDS]
+
+        def rank(item: tuple[int, str]) -> tuple[int, int]:
+            index, word = item
+            return (order.index(word.lower()) if word.lower() in order else len(order), index)
+
+        ordered = [w for _, w in sorted(enumerate(kept), key=rank)]
+        return ", ".join(ordered) or None
+
+    @staticmethod
+    def _words(text: Any) -> list[str]:
+        return [w.strip() for w in text.split(",") if w.strip()] if isinstance(text, str) else []
+
+    @staticmethod
+    def _is_safelight_color(photo: dict[str, Any], legacy: str | None) -> bool:
+        label = photo["label"] or "none"
+        if label == "none":
+            return True
+        record = photo.get("safelight_label")
+        if record == "user":
+            return False
+        if record:
+            return label == record
+        return bool(legacy and legacy != "none" and label == legacy) and photo["geometry_by"] in (
+            "safelight",
+            "by_hand",
+        )
+
+    def _recolor(self, photo: dict[str, Any], labels: dict[str, Any]) -> None:
+        if not self._is_safelight_color(photo, labels.get("legacy")):
+            photo["safelight_label"] = "user"
+            return
+        if photo["validated"]:
+            return
+        want = "none"
+        if photo["to_check"]:
+            want = labels["to_check"]
+        elif photo["to_edit"]:
+            want = labels["to_edit"]
+        photo["label"] = None if want == "none" else want
+        photo["safelight_label"] = None if want == "none" else want
+
+    def _set_state(self, photo: dict[str, Any], change: dict[str, Any], labels: dict[str, Any]):
+        photo["to_check"] = self._changed_words(
+            photo["to_check"], change.get("add_check"), change.get("remove_check")
+        )
+        photo["to_edit"] = self._changed_words(
+            photo["to_edit"], change.get("add_edit"), change.get("remove_edit")
+        )
+        geometry = change.get("geometry")
+        if geometry and photo["geometry_by"] == geometry[0]:
+            photo["geometry_by"] = geometry[1]
+        self._recolor(photo, labels)
+
+    @staticmethod
+    def _to_edit_change(words: list[str]) -> dict[str, Any]:
+        has = any(w.lower() == "geometry" for w in words)
+        return {
+            "remove_check": words,
+            "add_edit": words,
+            "geometry": ("safelight", "by_hand") if has else None,
+        }
+
+    @staticmethod
+    def _done_change(words: list[str]) -> dict[str, Any]:
+        has = any(w.lower() == "geometry" for w in words)
+        return {"remove_edit": words, "geometry": ("by_hand", "user") if has else None}
+
+    async def state(self, params: dict[str, Any], _: Progress) -> Any:
+        action = params.get("action")
+        if action not in ("check", "to_edit", "done"):
+            raise CommandError("COMMAND_FAILED", "action must be check, to_edit or done")
+        labels = params.get("labels")
+        if not isinstance(labels, dict):
+            raise CommandError("COMMAND_FAILED", "labels are required")
+        photos = self._resolve(params)
+        if params.get("dry_run"):
+            if action == "done":
+                return self._plan(photos, f"Mark {len(photos)} photos as done")
+            return self._plan(photos, f"Change Safelight's lists for {len(photos)} photos")
+        for photo in photos:
+            if action == "check":
+                change = {"add_check": params.get("add"), "remove_check": params.get("remove")}
+            elif action == "to_edit":
+                add = params.get("add")
+                change = self._to_edit_change(
+                    add if add is not None else self._words(photo["to_check"])
+                )
+            else:
+                remove = params.get("remove")
+                change = self._done_change(
+                    remove if remove is not None else self._words(photo["to_edit"])
+                )
+            self._set_state(photo, change, labels)
+        return {"requested": len(photos), "updated": len(photos), "failures": [], "missing": []}
+
+    async def revert(self, params: dict[str, Any], _: Progress) -> Any:
+        """Like the plugin: puts back the settings that still have Safelight's value."""
+        values = params.get("values")
+        labels = params.get("labels")
+        if not isinstance(values, dict) or not isinstance(labels, dict):
+            raise CommandError("COMMAND_FAILED", "values and labels are required")
+        photos = self._resolve(params)
+        if params.get("dry_run"):
+            return self._plan(photos, f"Revert Safelight's changes on {len(photos)} photos")
+        failures, reverted, kept = [], [], {}
+        for photo in photos:
+            wanted = values.get(photo["uuid"])
+            if not isinstance(wanted, dict):
+                failures.append(
+                    {
+                        "uuid": photo["uuid"],
+                        "error": "Safelight has no values from before for this photo",
+                    }
+                )
                 continue
+            state = self._edit_state(photo)
+
+            def near(now: Any, expect: Any) -> bool:
+                return same(now, expect) or (now in (None, [], {}) and expect in (None, [], {}))
+
+            changed_since = {
+                value.get("group", key) if isinstance(value, dict) else key
+                for key, value in wanted.items()
+                if not isinstance(value, dict) or not near(state.get(key), value.get("expect"))
+            }
+            left = []
+            for key, value in wanted.items():
+                if not isinstance(value, dict):
+                    left.append(key)
+                    continue
+                if value.get("group", key) not in changed_since:
+                    if key == "MaskGroupBasedCorrections":
+                        photo["masks"] = copy.deepcopy(value.get("put") or [])
+                    else:
+                        photo["settings"][key] = value.get("put")
+                else:
+                    left.append(key)
+            if left:
+                kept[photo["uuid"]] = sorted(left)
+            self._set_state(photo, self._to_edit_change(self._words(photo["to_check"])), labels)
+            reverted.append(photo["uuid"])
+        return {
+            "requested": len(photos),
+            "updated": len(reverted),
+            "failures": failures,
+            "reverted": reverted,
+            **({"kept": kept} if kept else {}),  # the plugin leaves it out when empty
+            "missing": [],
+        }
+
+    async def tidy(self, params: dict[str, Any], _: Progress) -> Any:
+        """Like the plugin: validated photos lose the color Safelight gave them and leave
+        its lists; a color the user changed since is theirs; Safelight's own colors are
+        commands; photos straightened before the lists existed join them, once."""
+        changed, cleared = [], []
+        commands: dict[str, list[str]] = {"validated": [], "to_edit": [], "done": []}
+        legacy = params["legacy_label"]
+        labels = params.get("labels")
+        migrate = isinstance(labels, dict) and not self.lists_migrated
+        migrated = 0
+        for photo in self.photos.values():
+            label = photo["label"] or "none"
+            record = photo.get("safelight_label")
+            mine = record
             if not mine and photo["geometry_by"] in ("safelight", "by_hand"):
-                mine = legacy if photo["label"] == legacy else None
-            if mine and photo["validated"]:
-                label = params["validated_label"]
-                photo["label"] = None if label == "none" else label
-                photo["safelight_label"] = None
-                changed.append(photo["uuid"])
+                mine = legacy if legacy != "none" and label == legacy else None
+            if photo["validated"]:
+                if record == "user":
+                    pass
+                elif record and label != record:
+                    photo["safelight_label"] = "user"
+                elif mine:
+                    validated_label = params["validated_label"]
+                    photo["label"] = None if validated_label == "none" else validated_label
+                    photo["safelight_label"] = None
+                    changed.append(photo["uuid"])
+                if photo["to_check"] or photo["to_edit"]:
+                    photo["to_check"] = photo["to_edit"] = None
+                    cleared.append(photo["uuid"])
+                continue
+            pre = (photo["geometry_by"], photo["to_check"], photo["to_edit"])
+            if record and record != "user" and label != record:
+                command = None
+                if labels and record == labels["to_check"] and photo["to_check"]:
+                    if label == "none":
+                        command = "validated"
+                    elif label == labels["to_edit"]:
+                        command = "to_edit"
+                elif (
+                    labels
+                    and record == labels["to_edit"]
+                    and photo["to_edit"]
+                    and not photo["to_check"]
+                    and label == "none"
+                ):
+                    command = "done"
+                if command is None:
+                    photo["safelight_label"] = "user"
+                else:
+                    with_legacy = {**labels, "legacy": legacy}
+                    if command == "validated":
+                        photo["validated"] = True
+                        photo["to_check"] = photo["to_edit"] = None
+                        photo["safelight_label"] = "user"  # any color from now on is theirs
+                    elif command == "to_edit":
+                        photo["safelight_label"] = label
+                        words = self._words(photo["to_check"])
+                        self._set_state(photo, self._to_edit_change(words), with_legacy)
+                    else:
+                        photo["safelight_label"] = None
+                        words = self._words(photo["to_edit"])
+                        self._set_state(photo, self._done_change(words), with_legacy)
+                    commands[command].append(photo["uuid"])
+            # The Geometry field and the lists say the same; once, photos straightened
+            # before the lists join To check. Only list fields: the color stays.
+            geometry, to_check, to_edit = pre
+            in_edit = "geometry" in (w.lower() for w in self._words(to_edit))
+            commanded = photo["uuid"] in [u for found in commands.values() for u in found]
+            if geometry == "by_hand" and not in_edit:
+                if photo["geometry_by"] == "by_hand" and not photo["validated"] and not commanded:
+                    photo["to_edit"] = self._changed_words(photo["to_edit"], ["Geometry"], None)
+            elif migrate and geometry == "safelight" and not to_check:
+                photo["to_check"] = "Geometry"
+                migrated += 1
+        if migrate:
+            self.lists_migrated = True
         validated = [
             u for u in params.get("check") or [] if self.photos.get(u, {}).get("validated")
         ]
-        return {"changed": changed, "validated": validated}
+        return {
+            "changed": changed,
+            "validated": validated,
+            "cleared": cleared,
+            "commands": commands,
+            "migrated": migrated,
+        }
 
     async def safelight_collections(self, params: dict[str, Any], _: Progress) -> Any:
         """Like the plugin: Safelight's collection set and smart collections, by name."""
@@ -537,8 +784,8 @@ class FakeCatalog:
     async def safelight_photos(self, params: dict[str, Any], _: Progress) -> Any:
         """Like the plugin: the photos in one of Safelight's states (its smart collections)."""
         rules = {
-            "to_check": lambda p: p["geometry_by"] == "safelight" and not p["validated"],
-            "by_hand": lambda p: p["geometry_by"] == "by_hand" and not p["validated"],
+            "to_check": lambda p: bool(p["to_check"]) and not p["validated"],
+            "by_hand": lambda p: bool(p["to_edit"]) and not p["validated"],
             "validated": lambda p: p["validated"],
         }
         rule = rules.get(params.get("state"))
@@ -583,7 +830,8 @@ class FakeCatalog:
 
     def _edit_state(self, photo: dict[str, Any]) -> dict[str, Any]:
         """A photo's settings as the plugin reads them (masks are one of them)."""
-        state = copy.deepcopy(photo["settings"])
+        # Lightroom reports every setting, also those still at their default.
+        state = {**RESET_SETTINGS, **copy.deepcopy(photo["settings"])}
         state["MaskGroupBasedCorrections"] = copy.deepcopy(photo["masks"])
         return state
 
@@ -703,4 +951,6 @@ class FakeCatalog:
             "safelight.tidy": self.tidy,
             "safelight.collections": self.safelight_collections,
             "safelight.photos": self.safelight_photos,
+            "safelight.state": self.state,
+            "safelight.revert": self.revert,
         }

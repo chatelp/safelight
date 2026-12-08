@@ -4,6 +4,10 @@
 --              Safelight put it back and the user straightens it by hand;
 --   validated  the user approved the photo's edits: Safelight never changes them;
 --   rejectReason  why the photo was rejected (duplicate, passer-by, flare...);
+--   toCheck    the kinds of change Safelight made that the user checks ("Geometry, White
+--              Balance"): the photo is in Safelight's To check list until validated;
+--   toEdit     the corrections the user makes by hand, after a Revert or when Safelight
+--              left them to the user: the To edit by hand list, until Mark as Done;
 --   safelightLabel  (hidden) the color label Safelight gave the photo, or "user" once
 --              the user changed it, so that Safelight only ever changes its own colors.
 -- Changing these definitions needs a new schemaVersion; Lightroom then asks once to
@@ -42,10 +46,24 @@ return {
             searchable = true,
         },
         {
+            id = "toCheck",
+            title = "To check",
+            dataType = "string",
+            browsable = true,
+            searchable = true,
+        },
+        {
+            id = "toEdit",
+            title = "To edit by hand",
+            dataType = "string",
+            browsable = true,
+            searchable = true,
+        },
+        {
             -- No title: not shown in the Metadata panel.
             id = "safelightLabel",
             dataType = "string",
         },
     },
-    schemaVersion = 3,
+    schemaVersion = 4,
 }

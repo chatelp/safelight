@@ -66,21 +66,26 @@ It opens the window on sample photos and prints its window number, for
   the checkmark (or All Done) takes them off the list.
 - **Main window** (Open Safelight in the menu, ⌘0, or a click on the Dock icon):
   Safelight's three lists of photos, named like its smart collections in Lightroom and
-  holding the same photos: to check, to straighten by hand, validated. Lightroom's
-  previews (kept on disk, so they show while Lightroom is closed), the reason Safelight
-  gave, and an inspector. Validate (one photo or several, ⌘↩) sets the Validated field
-  and takes Safelight's color off; above the user's limit the window asks first. Show
-  in Lightroom (⌘L) selects the photos in Lightroom's Library. The lists are read again
+  holding the same photos: to check, to edit by hand, validated. Lightroom's
+  previews (kept on disk, so they show while Lightroom is closed), the kinds of change
+  (with an All Changes menu to show one kind), the reason Safelight gave, and an
+  inspector with the values before and after. Validate (one photo or several, ⌘↩) sets
+  the Validated field and takes Safelight's color off; Revert puts back what Safelight
+  changed and moves the photos to To edit by hand, where Mark as Done takes them out;
+  above the user's limit the window asks first. Show in Lightroom (⌘L) selects the
+  photos in Lightroom's Library. The lists are read again
   every 5 seconds while the window is open.
 - **History** (in the main window's sidebar): what AI clients did in the catalog, kept
   90 days by the hub, also while Lightroom is closed. Changes, Everything (reads too) or
   Failed, for all AI clients or one. A row opens to show the approval, the values before
   and after (photos that changed the same way share a row) and the first photos.
 - **Dock**: Safelight shows in the Dock as well as in the menu bar.
-- **Preferences window**: color labels by state (changed by Safelight, to straighten by
-  hand, validated), names of Safelight's smart collections in Lightroom, snapshot before
-  a geometry change, real names of lenses Lightroom names wrongly. Check its layout with
-  `Safelight --render-preferences /tmp/prefs.png`.
+- **Preferences window**: General: color labels by state (changed by Safelight, to edit
+  by hand, validated), names of Safelight's smart collections in Lightroom, snapshot before
+  a geometry change, real names of lenses Lightroom names wrongly. To Check: the kinds of
+  change that put a photo in To check, and from how many EV an exposure change counts.
+  Check their layout with `Safelight --render-preferences /tmp/prefs.png` and
+  `Safelight --render-to-check /tmp/to-check.png`.
 - **Set Up menu**: registers Safelight with Claude Desktop, Claude Code, Cursor and
   Codex (each configuration file is backed up first), and installs the Lightroom plugin
   into Lightroom's Modules folder.
