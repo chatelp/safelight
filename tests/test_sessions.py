@@ -60,6 +60,7 @@ def test_the_same_change_again_and_again_is_one_step():
     change, look = session["steps"]
     assert change["count"] == 5 and change["looks"] == 4 and len(change["entries"]) == 5
     assert look["count"] == 1
+    assert session["looked"] == [{"title": "Looked at a preview", "command": None, "count": 5}]
     assert session["highlights"] == [
         {
             "kind": "change",
@@ -154,6 +155,25 @@ def test_photos_of_changes_recorded_before_the_sample(tmp_path):
     assert store.sessions()["sessions"][0]["photos_ids"] == ["A", "B"]
 
 
-def test_odd_entries_are_left_out():
-    sessions = Sessions([{"id": "x"}, {"id": "y", "time": "soon"}, {"id": "z", "time": None}])
-    assert not sessions.all
+def test_what_failed_or_was_declined_always_shows():
+    changes = [(0, "x", "change", f"Change {n}", {"photos": 100 + n}) for n in range(6)]
+    failed = (1, "x", "change", "Exported photos", {"state": "failed", "photos": 1})
+    session = _only(_entries(*changes, failed))
+    titles = [h["title"] for h in session["highlights"]]
+    assert titles == ["Change 5", "Change 4", "Change 3", "Exported photos"]
+    assert session["highlights_more"] == 3
+
+
+def test_damaged_entries_are_left_out():
+    good = _entries((0, "x", "change", "A", {"sample": 3}), (1, "x", "change", "B"))
+    good[1]["sample"] = [{"a": 1}, "P"]
+    damaged = [
+        {"id": "x"},
+        {**good[0], "time": "soon"},
+        {**good[0], "time": None},
+        {**good[0], "title": ["A"]},
+        {**good[0], "kind": None},
+        {**good[0], "client": {}},
+    ]
+    assert not Sessions(damaged).all
+    assert _only(good)["photos_ids"] == ["P"]

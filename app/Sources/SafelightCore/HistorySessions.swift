@@ -155,9 +155,16 @@ public struct HistoryDay: Decodable, Sendable, Equatable, Identifiable {
         declined = counts.declined
     }
 
+    /// The hub's days are Gregorian, whatever calendar the Mac shows.
+    public static var gregorian: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar
+    }
+
     /// Every day of the last `count`, oldest first, empty ones included.
     public static func calendar(
-        _ days: [HistoryDay], last count: Int, now: Date = Date(), calendar: Calendar = .current
+        _ days: [HistoryDay], last count: Int, now: Date = Date(), calendar: Calendar = gregorian
     ) -> [HistoryDay] {
         let known = Dictionary(days.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
         return (0..<max(count, 1)).reversed().compactMap { back in
@@ -167,12 +174,12 @@ public struct HistoryDay: Decodable, Sendable, Equatable, Identifiable {
         }
     }
 
-    public static func key(_ date: Date, calendar: Calendar = .current) -> String {
+    public static func key(_ date: Date, calendar: Calendar = gregorian) -> String {
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
-    public func day(calendar: Calendar = .current) -> Date? {
+    public func day(calendar: Calendar = gregorian) -> Date? {
         let parts = date.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))

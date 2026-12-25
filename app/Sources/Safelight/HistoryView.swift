@@ -148,13 +148,18 @@ private struct ActivityBar: View {
         VStack(spacing: 1) {
             Spacer(minLength: 0)
             RoundedRectangle(cornerRadius: 1.5)
-                .fill(counts.changes > 0 ? AnyShapeStyle(Color("StatusConnected")) : AnyShapeStyle(.tertiary))
+                .fill(color)
                 .frame(height: length)
             if counts.failed > 0 {
                 RoundedRectangle(cornerRadius: 1.5).fill(Color("Error")).frame(height: 3)
             }
         }
         .frame(height: height)
+    }
+
+    private var color: AnyShapeStyle {
+        if counts.changes > 0 { return AnyShapeStyle(Color("StatusConnected")) }
+        return counts.failed > 0 && counts.looks == 0 ? AnyShapeStyle(Color("Error")) : AnyShapeStyle(.tertiary)
     }
 
     /// Cube root: a day with 2,000 looks must not flatten a day with 3 changes.
@@ -193,6 +198,7 @@ private struct DayStrip: View {
                     }
                     .accessibilityLabel(HistoryText.day(day.day()))
                     .accessibilityValue(HistoryText.counts(day.counts))
+                    .accessibilityAddTraits(history.day == day.date ? .isSelected : [])
                     .accessibilityHidden(day.counts.total == 0)
                 }
             }
@@ -268,14 +274,20 @@ private struct SessionCard: View {
     let history: HistoryModel
     let library: LibraryModel
 
-    private var open: Bool { history.isOpen(session.id) }
+    private var key: String { "session-" + session.id }
+    private var open: Bool { history.isOpen(key) }
+    private var counts: String {
+        HistoryText.counts(.init(looks: session.looks, changes: session.changes,
+                                 failed: session.failed, declined: session.declined))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { history.toggle(session.id) } label: {
+            Button { history.toggle(key) } label: {
                 summary.padding(12).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(counts)
             .accessibilityHint(open ? "Hides the steps" : "Shows the steps")
             if open {
                 Divider()
@@ -284,7 +296,8 @@ private struct SessionCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-        .onAppear { history.loadPreviews(session.photosIds) }
+        .onAppear { history.appeared(session) }
+        .onDisappear { history.disappeared(session) }
         .onChange(of: session.photosIds) { history.loadPreviews(session.photosIds) }
     }
 
@@ -328,8 +341,7 @@ private struct SessionCard: View {
                 ActivityBar(counts: bar, height: 18, most: most).frame(width: 3)
             }
         }
-        .help(HistoryText.counts(.init(looks: session.looks, changes: session.changes,
-                                       failed: session.failed, declined: session.declined)))
+        .help(counts)
         .accessibilityHidden(true)
     }
 

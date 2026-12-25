@@ -45,9 +45,20 @@ def _counts() -> dict[str, int]:
 
 
 def _add_photos(photos: list[str], entry: dict[str, Any]) -> None:
-    for photo in entry.get("sample") or []:
-        if len(photos) < SAMPLE_PHOTOS and photo not in photos:
+    sample = entry.get("sample")
+    for photo in sample if isinstance(sample, list) else []:
+        if isinstance(photo, str) and len(photos) < SAMPLE_PHOTOS and photo not in photos:
             photos.append(photo)
+
+
+def _add_look(looked: dict[str, dict[str, Any]], entry: dict[str, Any]) -> None:
+    title = entry["title"]
+    item = looked.setdefault(title, {"title": title, "command": entry.get("command"), "count": 0})
+    item["count"] += 1
+
+
+def _by_count(items: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(items.values(), key=lambda item: -item["count"])
 
 
 class Step:
@@ -74,11 +85,7 @@ class Step:
         self.count += 1
         _add_photos(self.photos, entry)
         if self.look:
-            title = str(entry.get("title") or "")
-            looked = self.looked.setdefault(
-                title, {"title": title, "command": entry.get("command"), "count": 0}
-            )
-            looked["count"] += 1
+            _add_look(self.looked, entry)
         else:
             self.entries.append(entry)
             del self.entries[:-MAX_STEP_ENTRIES]
@@ -92,7 +99,7 @@ class Step:
             "count": self.count,
         }
         if self.look:
-            out["looked"] = sorted(self.looked.values(), key=lambda item: -item["count"])
+            out["looked"] = _by_count(self.looked)
             out["photos_ids"] = self.photos
         else:
             out["looks"] = self.looks
@@ -107,6 +114,7 @@ class Session:
         self.start = self.end = when
         self.counts = _counts()
         self.steps: list[Step] = []
+        self.looked: dict[str, dict[str, Any]] = {}
         self.minutes: dict[int, dict[str, int]] = {}
         self.changed: list[str] = []  # a few photos it changed, then a few it looked at
         self.seen: list[str] = []
@@ -121,7 +129,9 @@ class Session:
         self.minutes.setdefault(minute, _counts())[part] += 1
         _add_photos(self.seen if entry.get("kind") == "read" else self.changed, entry)
         self._step(entry)
-        if not is_look(entry):
+        if is_look(entry):
+            _add_look(self.looked, entry)
+        else:
             key = (entry.get("kind"), entry.get("state"), entry.get("title"))
             found = self.highlights.setdefault(
                 key,
@@ -159,25 +169,22 @@ class Session:
         return bars
 
     def as_dict(self) -> dict[str, Any]:
-        ranked = sorted(
-            self.highlights.values(),
-            key=lambda h: (h["state"] != "succeeded", -(h["photos"] or h["count"])),
-        )
+        ranked = sorted(self.highlights.values(), key=lambda h: -(h["photos"] or h["count"]))
+        done = [h for h in ranked if h["state"] == "succeeded"]
+        # What failed or was declined always shows, in half of the lines at least.
+        other = [h for h in ranked if h["state"] != "succeeded"]
+        kept = other[: max(MAX_HIGHLIGHTS // 2, MAX_HIGHLIGHTS - len(done))]
+        shown = done[: MAX_HIGHLIGHTS - len(kept)] + kept
         photos = list(dict.fromkeys(self.changed + self.seen))[:SAMPLE_PHOTOS]
-        looked: dict[str, dict[str, Any]] = {}
-        for step in self.steps:
-            for title, item in step.looked.items():
-                total = looked.setdefault(title, {**item, "count": 0})
-                total["count"] += item["count"]
         return {
             "id": self.id,
             "client": self.client,
             "start": self.start.isoformat("T", "seconds"),
             "end": self.end.isoformat("T", "seconds"),
             **self.counts,
-            "looked": sorted(looked.values(), key=lambda item: -item["count"]),
-            "highlights": ranked[:MAX_HIGHLIGHTS],
-            "highlights_more": max(0, len(ranked) - MAX_HIGHLIGHTS),
+            "looked": _by_count(self.looked),
+            "highlights": shown,
+            "highlights_more": len(ranked) - len(shown),
             "photos_ids": photos,
             "bars": self._bars(),
             "steps": [step.as_dict() for step in self.steps[: -MAX_STEPS - 1 : -1]],
@@ -200,9 +207,13 @@ class Sessions:
             when = datetime.fromisoformat(entry["time"])
         except (KeyError, TypeError, ValueError):
             return
-        if when.tzinfo is None:
-            return
         client = entry.get("client")
+        if (
+            when.tzinfo is None
+            or not all(isinstance(entry.get(k), str) for k in ("id", "kind", "state", "title"))
+            or not isinstance(client, str | None)
+        ):
+            return  # a damaged line
         session = self._last.get(client)
         if session is None or when - session.end > PAUSE:
             session = Session(entry, when)

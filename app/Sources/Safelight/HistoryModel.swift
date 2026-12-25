@@ -29,7 +29,8 @@ final class HistoryModel {
     private(set) var hubTooOld = false
     private(set) var details: [String: HistoryDetail] = [:]
     private(set) var previews: [String: NSImage] = [:]
-    /// The sessions, steps and entries that are open.
+    /// The sessions ("session-…"), steps ("step-…") and entries that are open. A session
+    /// and its first step have the id of their first entry.
     var expanded: Set<String> = []
 
     private let api = HubAPI()
@@ -37,7 +38,9 @@ final class HistoryModel {
     private let sample: Bool
     private let connected: @MainActor () -> Bool
     private var generation = 0
-    private var asked: Set<String> = []  // previews looked for, on disk or in Lightroom
+    private var asked: Set<String> = []  // previews being asked from Lightroom
+    private var visible: Set<String> = []  // sessions on screen
+    private var wasConnected = false
 
     init(sample: Bool, connected: @escaping @MainActor () -> Bool) {
         self.sample = sample
@@ -69,7 +72,8 @@ final class HistoryModel {
         do {
             page = try await api.historySessions(filter, client: client, day: day)
         } catch {
-            if asked == generation, error is DecodingError { hubTooOld = true }
+            // An older hub takes "sessions" for the id of an entry it does not have.
+            if asked == generation, case HubAPIError.rejected(404, _) = error { hubTooOld = true }
             return
         }
         guard asked == generation else { return }  // the filter changed meanwhile
@@ -87,6 +91,12 @@ final class HistoryModel {
             next = page.next
         }
         if fresh != sessions { sessions = fresh }
+        // Lightroom is back: the cards on screen can get the photos they lack.
+        let isConnected = connected()
+        if isConnected, !wasConnected {
+            for session in sessions where visible.contains(session.id) { loadPreviews(session.photosIds) }
+        }
+        wasConnected = isConnected
     }
 
     func loadMore() {
@@ -113,6 +123,13 @@ final class HistoryModel {
     }
 
     // MARK: Opening an entry
+
+    func appeared(_ session: HistorySession) {
+        visible.insert(session.id)
+        loadPreviews(session.photosIds)
+    }
+
+    func disappeared(_ session: HistorySession) { visible.remove(session.id) }
 
     func isOpen(_ id: String) -> Bool { expanded.contains(id) }
 
@@ -157,10 +174,8 @@ final class HistoryModel {
         guard !missing.isEmpty, !sample else { return }
         Task {
             for uuid in missing {
-                guard connected() else {
-                    asked.remove(uuid)  // asked again once Lightroom is back
-                    continue
-                }
+                defer { asked.remove(uuid) }  // one that failed is asked again later
+                guard connected() else { continue }
                 if let response = try? await api.preview(uuid, size: LibraryModel.previewSize),
                    let data = response.result?.jpeg, let image = NSImage(data: data) {
                     store.save(data, for: uuid)
@@ -227,7 +242,7 @@ final class HistoryModel {
             HistorySession(id: "w1", client: HubAPI.clientName, start: time(4), end: time(4),
                            counts: .init(changes: 1), highlights: [highlight(0)],
                            photosIds: Array(valid.prefix(3)), bars: bars([0], changes: [0]), steps: [step(0)]),
-            HistorySession(id: "w2", client: "claude-ai", start: time(62), end: time(2),
+            HistorySession(id: "s2", client: "claude-ai", start: time(62), end: time(2),
                            counts: .init(looks: 339, changes: 2, declined: 1), looked: looks,
                            highlights: [highlight(2), highlight(1), highlight(5)],
                            photosIds: valid,
@@ -247,7 +262,7 @@ final class HistoryModel {
         ]
         days = (0..<60).compactMap { back in
             guard back % 7 < 4, back % 5 != 2 else { return nil }
-            let date = Calendar.current.date(byAdding: .day, value: -back, to: now) ?? now
+            let date = HistoryDay.gregorian.date(byAdding: .day, value: -back, to: now) ?? now
             return HistoryDay(date: HistoryDay.key(date), counts: .init(
                 looks: (back * 137) % 900 + 3, changes: back % 3 == 1 ? 0 : (back * 7) % 23 + 1, failed: back % 11 == 0 ? 1 : 0))
         }
@@ -276,7 +291,7 @@ final class HistoryModel {
             ]),
             "s7": .init(id: "s7", photosIds: [], groups: []),
         ]
-        expanded = ["w2", "s3"]
+        expanded = ["session-s2", "s3"]
         let samples = ["sample-0", "sample-1", "sample-2", "sample-3", "sample-4"]
             + (0..<8).map { "sample-valid-\($0)" }
         for (index, uuid) in samples.enumerated() {
