@@ -7,10 +7,12 @@ again, nor opens Lightroom again if the user quits it meanwhile.
 from __future__ import annotations
 
 import asyncio
+import math
 import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from .hub_client import HubClient, HubUnavailable
 from .paths import default_home
@@ -47,15 +49,15 @@ CLOSED_AGAIN = (
 )
 
 
-def _run(*command: str) -> str | None:
-    """The command's output, or None if it failed."""
+def _run(*command: str) -> tuple[int | None, str]:
+    """Exit code (None when the command could not run) and output."""
     try:
         done = subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10
         )
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout if done.returncode == 0 else None
+        return None, ""
+    return done.returncode, done.stdout
 
 
 def parse_elapsed(text: str) -> float:
@@ -68,20 +70,32 @@ def parse_elapsed(text: str) -> float:
 
 
 def lightroom_age() -> float | None:
-    """Seconds since Lightroom Classic was opened; None when it is not running."""
-    pids = (_run("/usr/bin/pgrep", "-x", PROCESS) or "").split()
-    if not pids:
+    """Seconds since Lightroom Classic was opened; None when it is not running, infinity
+    when macOS does not say (then the hub alone is believed)."""
+    code, pids = _run("/usr/bin/pgrep", "-x", PROCESS)
+    if code == 1:  # no such process
         return None
-    elapsed = _run("/bin/ps", "-o", "etime=", "-p", pids[0])
+    if code != 0 or not pids.split():
+        return math.inf
+    code, elapsed = _run("/bin/ps", "-o", "etime=", "-p", pids.split()[0])
+    if code == 1:  # it has just quit
+        return None
     try:
-        return parse_elapsed(elapsed) if elapsed else None
+        return parse_elapsed(elapsed)
     except ValueError:
-        return STARTING_S  # running, for an unknown time
+        return math.inf
 
 
 def open_lightroom() -> bool:
     """Opens it in the background. False if it is not installed."""
-    return _run("/usr/bin/open", "-g", "-b", BUNDLE_ID) is not None
+    return _run("/usr/bin/open", "-g", "-b", BUNDLE_ID)[0] == 0
+
+
+def _came_from(plugin: dict[str, Any], age: float | None) -> bool:
+    """Whether the plugin the hub heard belongs to the Lightroom now running. Just after a
+    quit, the hub still counts the earlier one as connected for a few seconds."""
+    last_poll = plugin.get("last_poll_s_ago")
+    return age is not None and last_poll is not None and last_poll <= age + 1
 
 
 class LightroomOpener:
@@ -107,33 +121,24 @@ class LightroomOpener:
         except HubUnavailable:
             return None  # the tool says so
 
-    async def _connected(self) -> bool:
-        return bool(((await self.client.status()).get("plugin") or {}).get("connected"))
-
     async def _ensure(self, progress: Progress | None) -> str | None:
         settings = (await self.client.status()).get("settings") or {}
         if not settings.get("open_lightroom"):  # turned off, or a hub without the setting
             return None
         started = time.monotonic()
         opened = False
-        # Just after Lightroom quit, the hub may still count it as connected: believe it
-        # only while Lightroom runs, or once the hub has seen it go.
-        stale = False
         age: float | None = None
         wait = RECONNECT_WAIT_S
         while True:
-            connected = await self._connected()
+            plugin = (await self.client.status()).get("plugin") or {}
             async with self._lock:
                 age = await asyncio.to_thread(lightroom_age)
                 if age is None and not opened:
-                    stale = connected
                     if not await asyncio.to_thread(open_lightroom):
                         return None
                     opened = True
-            if not connected:
-                stale = False
             waited = time.monotonic() - started
-            if connected and not stale and age is not None:
+            if plugin.get("connected") and _came_from(plugin, age):
                 return READY if waited > LATE_S else None
             if opened or (age is not None and age < STARTING_S):
                 wait = OPEN_WAIT_S

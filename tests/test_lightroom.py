@@ -11,6 +11,8 @@ from safelight.hub_client import HubClient
 from safelight.lightroom import LightroomOpener, parse_elapsed
 from safelight.mcp_server import build_server
 
+LIGHTROOM_AGE = lightroom.lightroom_age  # the real one
+
 pytestmark = pytest.mark.anyio
 
 
@@ -23,6 +25,7 @@ class World(HubClient):
         self.installed = True
         self.setting = True
         self.connected = False
+        self.last_poll = 0.5
         self.connects_in = None  # statuses after the opening
         self.opened = 0
         self.on_status = lambda: None
@@ -43,10 +46,11 @@ class World(HubClient):
         self.on_status()
         if self.opened and self.connects_in is not None:
             self.connects_in -= 1
-            self.connected = self.connects_in <= 0
+            if self.connects_in <= 0:
+                self.connected, self.last_poll = True, 0.0
         return {
             "hub": {"version": "test"},
-            "plugin": {"connected": self.connected},
+            "plugin": {"connected": self.connected, "last_poll_s_ago": self.last_poll},
             "settings": {"open_lightroom": self.setting},
         }
 
@@ -101,17 +105,19 @@ async def test_opens_again_when_lightroom_was_quitting(world):
     assert world.opened == 1
 
 
-async def test_a_hub_that_has_not_seen_lightroom_go_is_not_believed(world):
-    world.connected = True  # but the process is gone
-    checks = iter(range(100))
+async def test_an_earlier_lightroom_still_counted_as_connected_is_not_believed(world):
+    world.connected, world.last_poll, world.connects_in = True, 5.0, 8
+    opener = LightroomOpener(world)
+    assert await asyncio.gather(*(opener.ensure() for _ in range(3))) == [None] * 3
+    assert world.opened == 1 and world.connects_in <= 0
 
-    def notices():
-        n = next(checks)
-        world.connected = n < 5 or n > 12
 
-    world.on_status = notices
+async def test_the_hub_is_believed_when_macos_does_not_say(world, monkeypatch):
+    monkeypatch.setattr(lightroom, "_run", lambda *_: (None, ""))
+    monkeypatch.setattr(lightroom, "lightroom_age", LIGHTROOM_AGE)
+    world.connected = True
     assert await LightroomOpener(world).ensure() is None
-    assert world.opened == 1 and next(checks) > 12
+    assert world.opened == 0
 
 
 async def test_closed_again(world, monkeypatch):
@@ -180,3 +186,13 @@ async def test_the_hub_notices_that_lightroom_quit(safelight_home):
     finally:
         server.stop()
         await asyncio.wait_for(task, 5)
+
+
+async def test_a_job_taken_by_a_poll_that_left_is_put_back():
+    hub = Hub()
+    job = hub.submit("photos.get", {}, client="tests")
+    gone = asyncio.get_running_loop().create_future()
+    gone.set_result(None)
+    assert await hub.poll_while({}, 5.0, gone) is None
+    answer = await hub.poll({}, 0.0)
+    assert [command["id"] for command in answer["commands"]] == [job.id]

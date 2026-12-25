@@ -510,7 +510,7 @@ async def collect_status(client: HubClient, client_name: str | None = None) -> S
                 available=False,
                 detail="Lightroom Classic is not connected. Go on: Safelight opens it when a "
                 "tool needs it, which can take a minute."
-                if settings.get("open_lightroom")
+                if settings.get("open_lightroom") and LightroomOpener(client).allowed()
                 else "Lightroom Classic is not connected. Ask the user to open Lightroom "
                 "Classic with the Safelight plugin enabled; it connects automatically.",
             ),
