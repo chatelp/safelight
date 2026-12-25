@@ -27,6 +27,10 @@ struct MainWindow: View {
                 Inspector(library: library)
                     .inspectorColumnWidth(min: 240, ideal: 270, max: 380)
             }
+            // macOS draws the toolbar's background 3 points over the sidebar and its line,
+            // so the toolbar gets its own, as wide as this column.
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .overlay { ToolbarBackground() }
             .toolbar {
                 if library.page == .history {
                     ToolbarItemGroup(placement: .principal) {
@@ -150,6 +154,21 @@ struct MainWindow: View {
     }
 }
 
+/// Fills the toolbar's height above a view, with the line under it.
+private struct ToolbarBackground: View {
+    var body: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                Color(nsColor: .windowBackgroundColor).frame(height: proxy.safeAreaInsets.top)
+                Divider()
+            }
+            .offset(y: -proxy.safeAreaInsets.top)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: Sidebar
 
 private struct Sidebar: View {
@@ -209,7 +228,7 @@ private struct StatusFooter: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) { VStack { Divider() } }  // a bare one is vertical here
         .help(help)
         .accessibilityElement(children: .combine)
     }
