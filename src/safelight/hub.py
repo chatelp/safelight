@@ -50,6 +50,7 @@ from .protocol import (
     CONNECTED_GRACE_S,
     DEFAULT_WAIT_S,
     DELIVERY_TIMEOUT_S,
+    DROPPED_GRACE_S,
     JOB_RETENTION_S,
     MAX_POLL_WAIT_S,
     MAX_RETAINED_JOBS,
@@ -260,6 +261,7 @@ class Hub:
         self._clients: dict[str, float] = {}
         self._active_polls = 0
         self._last_poll_end: float | None = None
+        self._last_poll_start: float | None = None
         # Safelight's own upkeep in the catalog (see `_upkeep`).
         self._upkeep_task: asyncio.Task[None] | None = None
         self._collections_for: tuple[str | None, str] | None = None
@@ -309,6 +311,11 @@ class Hub:
             "plugin": {
                 "connected": self.plugin_connected,
                 "last_seen_s_ago": last_seen,
+                # When the plugin last came for work: before Lightroom's process started,
+                # it was an earlier Lightroom (see lightroom.py).
+                "last_poll_s_ago": round(now - self._last_poll_start, 1)
+                if self._last_poll_start is not None
+                else None,
                 "plugin_version": self.plugin.plugin_version,
                 "lightroom_version": self.plugin.lightroom_version,
                 "catalog": self.plugin.catalog,
@@ -891,6 +898,7 @@ class Hub:
         """Hand queued jobs to the plugin, waiting up to wait_s for one to arrive."""
         self._update_plugin_info(info)
         self._active_polls += 1
+        self._last_poll_start = time.monotonic()
         try:
             deadline = time.monotonic() + max(0.0, min(wait_s, MAX_POLL_WAIT_S))
             while True:
@@ -909,6 +917,28 @@ class Hub:
         finally:
             self._active_polls -= 1
             self._last_poll_end = time.monotonic()
+
+    async def poll_while(
+        self, info: dict[str, Any], wait_s: float, gone: Awaitable[Any]
+    ) -> dict[str, Any] | None:
+        """`poll`, given up (None) as soon as `gone` ends: the plugin closed the connection.
+        Lightroom quit, or the plugin is reloading and comes back within seconds."""
+        poll = asyncio.ensure_future(self.poll(info, wait_s))
+        left = asyncio.ensure_future(gone)
+        try:
+            await asyncio.wait({poll, left}, return_when=asyncio.FIRST_COMPLETED)
+            if not left.done():
+                return poll.result()
+            poll.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                # It may have taken jobs at that very moment: nobody got them.
+                self._put_back((await poll)["commands"])
+            early = max(0.0, self.connected_grace_s - DROPPED_GRACE_S)
+            self._last_poll_end = time.monotonic() - early
+            return None
+        finally:
+            poll.cancel()
+            left.cancel()
 
     def report_progress(self, message: dict[str, Any]) -> dict[str, Any]:
         job = self._jobs.get(str(message.get("id")))
@@ -1199,6 +1229,16 @@ class Hub:
             out.append({"id": job.id, "command": job.command, "params": job.params})
         return out
 
+    def _put_back(self, commands: list[dict[str, Any]]) -> None:
+        for command in reversed(commands):
+            job = self._jobs.get(command["id"])
+            if job is not None and job.state == JobState.RUNNING:
+                job.state = JobState.QUEUED
+                job.started_at = None
+                self._queue.appendleft(job.id)
+        if commands:
+            self._wake_pollers()
+
     def _wake_pollers(self) -> None:
         for waiter in list(self._waiters):
             if not waiter.done():
@@ -1353,7 +1393,13 @@ def build_app(
                 409,
             )
         wait = _to_float(body.get("wait_s"))
-        return JSONResponse(await hub.poll(body, MAX_POLL_WAIT_S if wait is None else wait))
+
+        async def gone() -> None:
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+
+        answer = await hub.poll_while(body, MAX_POLL_WAIT_S if wait is None else wait, gone())
+        return JSONResponse(answer or {"commands": []})  # nobody reads it when it left
 
     async def plugin_progress(request: Request) -> Response:
         return JSONResponse(hub.report_progress(await read_json(request)))

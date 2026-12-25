@@ -271,6 +271,7 @@ final class AppModel {
     }
 
     func setSnapshots(_ value: Bool) { save(.init(snapshots: value)) }
+    func setOpenLightroom(_ value: Bool) { save(.init(openLightroom: value)) }
 
     func setByHandLabel(_ value: String) {
         guard HubSettings.labels.contains(value) else { return }

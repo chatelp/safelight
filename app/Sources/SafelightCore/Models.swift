@@ -96,6 +96,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
         public var byHandLabel: String?
         public var validatedLabel: String?
         public var snapshots: Bool?
+        public var openLightroom: Bool?
         public var lensNames: [LensName]?
         public var collections: Collections?
         public var toCheck: [String]?
@@ -108,6 +109,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             byHandLabel: String? = nil,
             validatedLabel: String? = nil,
             snapshots: Bool? = nil,
+            openLightroom: Bool? = nil,
             lensNames: [LensName]? = nil,
             collections: Collections? = nil,
             toCheck: [String]? = nil,
@@ -119,6 +121,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             self.byHandLabel = byHandLabel
             self.validatedLabel = validatedLabel
             self.snapshots = snapshots
+            self.openLightroom = openLightroom
             self.lensNames = lensNames
             self.collections = collections
             self.toCheck = toCheck
@@ -134,6 +137,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             if let byHandLabel { result.byHandLabel = byHandLabel }
             if let validatedLabel { result.validatedLabel = validatedLabel }
             if let snapshots { result.snapshots = snapshots }
+            if let openLightroom { result.openLightroom = openLightroom }
             if let lensNames { result.lensNames = lensNames }
             if let collections { result.collections = collections }
             if let toCheck { result.toCheck = toCheck }
@@ -188,6 +192,9 @@ public struct HubSettings: Decodable, Sendable, Equatable {
     public var collections: Collections
     /// Whether Safelight saves a snapshot before changing a photo's geometry.
     public var snapshots: Bool
+    /// Whether Safelight opens Lightroom Classic when an AI client needs it; nil for hubs
+    /// that cannot.
+    public var openLightroom: Bool?
     public var lensNames: [LensName]
     /// The kinds of change (`ChangeKind`) that put a photo in To check; Exposure counts
     /// from a change of `toCheckExposure` EV.
@@ -201,7 +208,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
     public var hasToCheck: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case confirmThreshold, readOnly, changeLabel, byHandLabel, validatedLabel, snapshots
+        case confirmThreshold, readOnly, changeLabel, byHandLabel, validatedLabel, snapshots, openLightroom
         case lensNames, collections, toCheck, toCheckExposure
     }
 
@@ -212,6 +219,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
         byHandLabel: String = "yellow",
         validatedLabel: String = "none",
         snapshots: Bool = true,
+        openLightroom: Bool? = nil,
         lensNames: [LensName] = [],
         collections: Collections = Collections(),
         toCheck: [String] = ChangeKind.defaults,
@@ -226,6 +234,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
         self.byHandLabel = byHandLabel
         self.validatedLabel = validatedLabel
         self.snapshots = snapshots
+        self.openLightroom = openLightroom
         self.lensNames = lensNames
         self.collections = collections
         self.toCheck = toCheck
@@ -245,6 +254,7 @@ public struct HubSettings: Decodable, Sendable, Equatable {
             byHandLabel: try container.decodeIfPresent(String.self, forKey: .byHandLabel) ?? "yellow",
             validatedLabel: try container.decodeIfPresent(String.self, forKey: .validatedLabel) ?? "none",
             snapshots: try container.decodeIfPresent(Bool.self, forKey: .snapshots) ?? true,
+            openLightroom: try container.decodeIfPresent(Bool.self, forKey: .openLightroom),
             lensNames: try container.decodeIfPresent([LensName].self, forKey: .lensNames) ?? [],
             collections: try container.decodeIfPresent(Collections.self, forKey: .collections) ?? Collections(),
             toCheck: try container.decodeIfPresent([String].self, forKey: .toCheck) ?? ChangeKind.defaults,

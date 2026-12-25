@@ -59,6 +59,8 @@ class Settings:
     to_check_exposure: float = DEFAULT_EXPOSURE_EV
     # Whether Safelight saves a snapshot before changing a photo's geometry.
     snapshots: bool = True
+    # Whether Safelight opens Lightroom Classic when an AI client needs it.
+    open_lightroom: bool = True
     # Lenses Lightroom names wrongly (adapted or manual lenses): what Lightroom reads, and
     # the real name. Safelight shows the real name and searches with either.
     lens_names: list[dict[str, str]] = field(default_factory=list)
@@ -121,6 +123,10 @@ class Settings:
             if not isinstance(value, bool):
                 raise ValueError("snapshots must be true or false")
             self.snapshots = value
+        elif key == "open_lightroom":
+            if not isinstance(value, bool):
+                raise ValueError("open_lightroom must be true or false")
+            self.open_lightroom = value
         elif key == "lens_names":
             self.lens_names = _lens_names(value)
         else:

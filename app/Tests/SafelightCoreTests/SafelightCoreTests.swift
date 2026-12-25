@@ -90,6 +90,8 @@ private func decode<T: Decodable>(_: T.Type, _ json: String) throws -> T {
     #expect(settings.changeLabel == "purple" && settings.snapshots && settings.confirmThreshold == 5)
     let current = try decode(HubSettings.self, #"{"confirm_threshold": 5, "read_only": false, "change_label": "none", "snapshots": false, "lens_names": []}"#)
     #expect(current.hasPreferences && current.changeLabel == "none")
+    #expect(current.openLightroom == nil)  // no toggle for a hub that cannot open Lightroom
+    #expect(HubSettings.Change(openLightroom: false).applied(to: current).openLightroom == false)
     #expect(!current.hasStates && current.byHandLabel == "yellow" && current.collections.set == "Safelight")
 }
 

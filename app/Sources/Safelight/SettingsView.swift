@@ -117,6 +117,12 @@ private struct AccessSettings: View {
                     Text("Read-only mode")
                     Text("AI clients can look at photos but not change them.")
                 }
+                if let opens = settings.openLightroom {
+                    Toggle(isOn: Binding(get: { opens }, set: { model.setOpenLightroom($0) })) {
+                        Text("Open Lightroom Classic when an AI client needs it")
+                        Text("When off, AI clients ask you to open it.")
+                    }
+                }
                 LabeledContent {
                     Stepper(
                         value: Binding(get: { settings.confirmThreshold }, set: { model.setThreshold($0) }),

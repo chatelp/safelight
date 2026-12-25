@@ -24,7 +24,13 @@ The process an AI client launches over stdio. It exposes Safelight's tools,
 validates arguments, and forwards each call to the hub. If the hub is not
 running, the relay opens the menu bar app in the background, which starts it (about
 a second). If the app is not installed, or brings no hub up within 6 seconds, the
-relay starts the hub on its own (in about half a second). It
+relay starts the hub on its own (in about half a second). When a tool needs Lightroom
+Classic and it is closed, the relay opens it in the background and waits up to 40 seconds
+for the plugin to connect (`src/safelight/lightroom.py`). It does so once, before the tool
+sends anything, so a long job never opens Lightroom again if the user quits it. AI clients
+often give up on a tool after a minute: when Lightroom took more than 20 seconds, the tool
+does nothing and asks to be called again. `safelight_status` never opens Lightroom, and the
+user can turn this off in the settings. The relay
 passes the AI client's own name (for example "Claude Desktop") to the hub for the
 activity log. It exposes 27 tools, listed in [TOOLS.md](TOOLS.md), plus recipes (MCP prompts) and background guides (MCP resources): read-only tools
 are annotated as such; the others go through the hub's policy. When a change needs
@@ -70,7 +76,8 @@ A small local daemon, one per user session:
   to check: purple; to edit by hand: yellow; validated by the user: color removed),
   the names of Safelight's smart collections, the kinds of change that put a photo in
   To check (and from how many EV an exposure change counts), whether to take a snapshot before a
-  geometry change, and the real names of lenses Lightroom names wrongly. They are the
+  geometry change, whether to open Lightroom Classic when an AI client needs it, and the
+  real names of lenses Lightroom names wrongly. They are the
   user's stable choices, edited in the app, and every AI client follows them without
   being told;
 - keeps up **Safelight's own things in the catalog** (`Hub._upkeep`, while Lightroom is

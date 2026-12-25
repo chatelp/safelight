@@ -91,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     settings.add_argument("--snapshots", type=_on_off, help="snapshot before geometry changes")
     settings.add_argument(
+        "--open-lightroom", type=_on_off, help="open Lightroom Classic when an AI client needs it"
+    )
+    settings.add_argument(
         "--lens-name",
         action="append",
         metavar="LIGHTROOM=REAL",
@@ -167,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
             changes["change_label"] = args.change_label
         if args.snapshots is not None:
             changes["snapshots"] = args.snapshots
+        if args.open_lightroom is not None:
+            changes["open_lightroom"] = args.open_lightroom
         if args.lens_name is not None:
             pairs = [item.partition("=") for item in args.lens_name]
             if any(not sep for _, sep, _ in pairs):

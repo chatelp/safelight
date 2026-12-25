@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import functools
 import time
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 import anyio
@@ -26,7 +28,8 @@ from . import changes as changes_module
 from .analysis import findings, groups, measure, summarize, top_of_stacks
 from .contact_sheet import SheetPhoto, render
 from .hub_client import HubClient, HubUnavailable
-from .protocol import JobState
+from .lightroom import LightroomOpener
+from .protocol import ErrorCode, JobState
 from .search import PhotoFilters, build_search, has_post_filters, matches_post_filters
 from .settings import LEGACY_LABEL, Settings
 from .upright import (
@@ -148,7 +151,8 @@ INSTRUCTIONS = """\
 Safelight lets you work in the user's Adobe Lightroom Classic catalog.
 
 Start with safelight_status: it never fails, says whether Lightroom is connected, and
-gives the active photo and the selection size.
+gives the active photo and the selection size. When Lightroom is closed, Safelight opens
+it as soon as another tool needs it (unless the user turned that off).
 
 Photos are identified by id (the `uuid` field of every photo description). Tools that
 work on photos take `photo_ids`, or act on the photos selected in Lightroom (scope
@@ -504,7 +508,10 @@ async def collect_status(client: HubClient, client_name: str | None = None) -> S
             **common,
             lightroom=LightroomStatus(
                 available=False,
-                detail="Lightroom Classic is not connected. Ask the user to open Lightroom "
+                detail="Lightroom Classic is not connected. Go on: Safelight opens it when a "
+                "tool needs it, which can take a minute."
+                if settings.get("open_lightroom") and LightroomOpener(client).allowed()
+                else "Lightroom Classic is not connected. Ask the user to open Lightroom "
                 "Classic with the Safelight plugin enabled; it connects automatically.",
             ),
         )
@@ -643,6 +650,27 @@ async def fetch_previews(
 def build_server(client: HubClient | None = None) -> MCPServer:
     hub_client = client or HubClient(client_name="mcp-client")
     runner = Runner(hub_client)
+    opener = LightroomOpener(hub_client)
+
+    def needs_lightroom(tool: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        """Opens Lightroom Classic, if it is closed, before the tool starts."""
+
+        @functools.wraps(tool)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            ctx = kwargs.get("ctx")
+
+            async def progress(done: float, total: float, message: str) -> None:
+                if ctx is not None:
+                    with contextlib.suppress(Exception):  # keeps the client's request alive
+                        await ctx.report_progress(done, total, message)
+
+            problem = await opener.ensure(progress)
+            if problem is not None:
+                raise ToolError(f"{problem} [{ErrorCode.LIGHTROOM_NOT_CONNECTED}]")
+            return await tool(*args, **kwargs)
+
+        return run
+
     server = MCPServer(
         name="safelight",
         title="Safelight for Lightroom Classic",
@@ -696,6 +724,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
     # -- photos ---------------------------------------------------------------------------
 
     @server.tool(annotations=READ_ONLY)
+    @needs_lightroom
     async def get_photos(
         ctx: Context,
         photo_ids: PhotoIds = None,
@@ -712,6 +741,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return listing
 
     @server.tool(annotations=READ_ONLY)
+    @needs_lightroom
     async def search_photos(
         ctx: Context,
         filters: PhotoFilters,
@@ -740,6 +770,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return {"total": total, "offset": offset, "limit": limit, "photos": photos}
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
+    @needs_lightroom
     async def preview_photo(
         ctx: Context,
         photo_id: Annotated[str | None, Field(description="Defaults to the active photo")] = None,
@@ -753,6 +784,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         ]
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
+    @needs_lightroom
     async def contact_sheet(
         ctx: Context,
         photo_ids: PhotoIds = None,
@@ -797,6 +829,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         ]
 
     @server.tool(annotations=READ_ONLY)
+    @needs_lightroom
     async def analyze_photos(
         ctx: Context,
         photo_ids: PhotoIds = None,
@@ -876,6 +909,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await asyncio.to_thread(compute)
 
     @server.tool(annotations=CHANGES)
+    @needs_lightroom
     async def straighten_photos(
         ctx: Context,
         photo_ids: PhotoIds = None,
@@ -1335,6 +1369,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return plan
 
     @server.tool(annotations=CHANGES)
+    @needs_lightroom
     async def undo_straighten(
         ctx: Context,
         photo_ids: PhotoIds = None,
@@ -1554,6 +1589,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         )
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
+    @needs_lightroom
     async def straighten_lines(
         ctx: Context,
         photo_ids: PhotoIds = None,
@@ -1605,6 +1641,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
     # -- develop --------------------------------------------------------------------------
 
     @server.tool(annotations=READ_ONLY)
+    @needs_lightroom
     async def get_develop_settings(
         ctx: Context,
         photo_id: Annotated[str | None, Field(description="Defaults to the active photo")] = None,
@@ -1628,6 +1665,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         }
 
     @server.tool(annotations=CHANGES)
+    @needs_lightroom
     async def edit_develop(
         ctx: Context,
         settings: Annotated[
@@ -1661,6 +1699,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await runner.change(ctx, "develop.apply", params, confirmation_token)
 
     @server.tool(annotations=CHANGES_ONCE)
+    @needs_lightroom
     async def copy_develop_settings(
         ctx: Context,
         from_photo_id: str,
@@ -1679,6 +1718,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await runner.change(ctx, "develop.copy", params, confirmation_token)
 
     @server.tool(annotations=DESTRUCTIVE)
+    @needs_lightroom
     async def auto_develop(
         ctx: Context,
         action: Annotated[
@@ -1701,6 +1741,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await runner.change(ctx, command, _targets(photo_ids, scope), confirmation_token)
 
     @server.tool(annotations=CHANGES)
+    @needs_lightroom
     async def apply_preset(
         ctx: Context,
         preset_id: Annotated[str, Field(description="Preset uuid from list_catalog_items")],
@@ -1718,6 +1759,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await runner.change(ctx, "develop.apply_preset", params, confirmation_token)
 
     @server.tool(annotations=DESTRUCTIVE)
+    @needs_lightroom
     async def snapshot(
         ctx: Context,
         action: Literal["create", "apply", "delete"],
@@ -1746,6 +1788,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
     # -- masks ----------------------------------------------------------------------------
 
     @server.tool(annotations=CHANGES)
+    @needs_lightroom
     async def create_mask(
         ctx: Context,
         kind: Literal["subject", "sky", "background", "people"],
@@ -1775,6 +1818,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return adjusted
 
     @server.tool(annotations=CHANGES)
+    @needs_lightroom
     async def edit_mask(
         ctx: Context,
         mask: Annotated[str, Field(description="Mask id or name, from get_develop_settings")],
@@ -1793,6 +1837,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await runner.change(ctx, "masks.adjust", params, confirmation_token)
 
     @server.tool(annotations=DESTRUCTIVE)
+    @needs_lightroom
     async def change_mask(
         ctx: Context,
         action: Literal["invert", "delete"],
@@ -1809,6 +1854,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
     # -- metadata, keywords, organization ---------------------------------------------------
 
     @server.tool(annotations=DESTRUCTIVE_ONCE)
+    @needs_lightroom
     async def set_metadata(
         ctx: Context,
         photo_ids: PhotoIds = None,
@@ -1890,6 +1936,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await runner.change(ctx, "metadata.set", params, confirmation_token)
 
     @server.tool(annotations=DESTRUCTIVE_ONCE)
+    @needs_lightroom
     async def edit_keywords(
         ctx: Context,
         add: Annotated[
@@ -1942,6 +1989,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return outcome  # type: ignore[return-value]
 
     @server.tool(annotations=READ_ONLY)
+    @needs_lightroom
     async def list_catalog_items(
         ctx: Context,
         kind: Literal["collections", "keywords", "presets"],
@@ -1970,6 +2018,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return {"total": len(items), "items": items[:limit]}
 
     @server.tool(annotations=DESTRUCTIVE)
+    @needs_lightroom
     async def manage_collection(
         ctx: Context,
         action: Literal["create", "add_photos", "remove_photos", "delete", "list_photos"],
@@ -2014,6 +2063,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         return await runner.change(ctx, command, params, confirmation_token)
 
     @server.tool(annotations=CHANGES)
+    @needs_lightroom
     async def organize_photos(
         ctx: Context,
         action: Literal["rotate_left", "rotate_right", "create_virtual_copies"],
@@ -2035,6 +2085,7 @@ def build_server(client: HubClient | None = None) -> MCPServer:
         )
 
     @server.tool(annotations=DESTRUCTIVE)
+    @needs_lightroom
     async def export_photos(
         ctx: Context,
         destination: Annotated[str, Field(description="Absolute folder path")],

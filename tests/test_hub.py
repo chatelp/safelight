@@ -208,6 +208,7 @@ def test_settings_validation_and_persistence(tmp_path):
         "read_only": True,
         "change_label": "none",
         "snapshots": False,
+        "open_lightroom": False,
         "lens_names": lens,
         "by_hand_label": "red",
         "validated_label": "green",
@@ -237,6 +238,7 @@ def test_settings_validation_and_persistence(tmp_path):
         {"collections": {"to_check": "x" * 61}},
         {"collections": {"by_hand": "À vérifier"}},  # two collections, one name
         {"snapshots": 1},
+        {"open_lightroom": "on"},
         {"lens_names": [{"lightroom": "A"}]},
         {"lens_names": [{"lightroom": "A", "real": "B"}, {"lightroom": "A", "real": "C"}]},
         {"lens_names": [{"lightroom": "", "real": "B"}]},
