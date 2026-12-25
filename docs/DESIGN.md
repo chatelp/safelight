@@ -14,7 +14,8 @@ ruining anything.
 The mark is a lamp shade hanging from its cord, throwing a cone of amber light
 onto a print. The lamp sits on a cool graphite body, and amber is the only warm
 color. Amber in Safelight always means the light is on: Safelight is connected
-or working. It is not used as decoration.
+or working. On the History page it marks when Safelight changed something. It is
+not used as decoration.
 
 Principles:
 
@@ -88,7 +89,10 @@ Rules:
 - Primary buttons are amber with graphite text in both appearances, never amber
   with white text.
 - Use one amber element per view, two at most. If everything is lit, nothing
-  is.
+  is. The one exception is the History page: its bars and dots are amber
+  (`status-connected`) where something changed, grey where photos were only
+  looked at, and red where something failed. A legend, the tooltips and the
+  text of each card say the same without color.
 
 ### Status colors
 
