@@ -53,7 +53,7 @@ struct MainWindow: View {
         .onAppear {
             library.windowAppeared()
             app.mainWindowOpen = true
-            if library.sample { printWindowNumber() }
+            if library.sample || CommandLine.arguments.contains("--save-window") { printWindowNumber() }
         }
         .onDisappear {
             library.windowDisappeared()
@@ -89,8 +89,22 @@ struct MainWindow: View {
             if let window = NSApp.windows.first(where: { $0.isVisible && $0.styleMask.contains(.titled) }) {
                 print(window.windowNumber)
                 fflush(stdout)
+                save(window)
             }
         }
+    }
+
+    /// `--save-window <file.png>`: the window draws itself, without the screen recording
+    /// permission, then the app quits.
+    private func save(_ window: NSWindow) {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "--save-window"), index + 1 < arguments.count,
+              let view = window.contentView?.superview ?? window.contentView,
+              let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        else { return }
+        view.cacheDisplay(in: view.bounds, to: image)
+        try? image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: arguments[index + 1]))
+        NSApp.terminate(nil)
     }
 
     private var inspectorShown: Binding<Bool> {

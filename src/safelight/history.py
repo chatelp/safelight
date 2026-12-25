@@ -22,6 +22,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from .sessions import SAMPLE_PHOTOS, Session, Sessions
+
 LOGGER = logging.getLogger("safelight.history")
 
 KEEP_DAYS = 90
@@ -30,6 +32,7 @@ KEEP_DAYS = 90
 MAX_PHOTOS = 5000
 GROUP_PHOTOS = 200
 PAGE_SIZE = 100
+SESSIONS_PAGE = 20
 # Entries listed (the newest); past this, the oldest reads leave the list first.
 MAX_ENTRIES = 100_000
 SHOW = ("changes", "all", "failed")
@@ -59,6 +62,7 @@ class HistoryStore:
             self.prune()
             self._entries = self._load()
             self._trim()
+        self._sessions: Sessions | None = None  # built when first asked for
 
     # -- writing --------------------------------------------------------------------------
 
@@ -76,6 +80,8 @@ class HistoryStore:
         }
         entry["has_values"] = bool(values and (values.get("changes") or values.get("photos")))
         self._entries.append(entry)
+        if self._sessions is not None:
+            self._sessions.add(entry)
         self._trim()
         if values:
             values = {"id": entry["id"], **values}
@@ -107,13 +113,17 @@ class HistoryStore:
                 continue
             kept.append(entry)
         self._entries = kept[-MAX_ENTRIES:]
+        self._sessions = None
 
     def prune(self) -> None:
         """Deletes the days older than `keep_days`."""
         today = _now().date()
         self._pruned = today
         oldest = (today - timedelta(days=self.keep_days)).isoformat()
-        self._entries = [e for e in self._entries if e["id"][:10] > oldest]
+        kept = [e for e in self._entries if e["id"][:10] > oldest]
+        if len(kept) != len(self._entries):
+            self._entries = kept
+            self._sessions = None
         if self.folder is None or not self.folder.is_dir():
             return
         for path in self.folder.iterdir():
@@ -177,6 +187,48 @@ class HistoryStore:
             "clients": clients,
             "keep_days": self.keep_days,
         }
+
+    def sessions(
+        self,
+        *,
+        show: str = "changes",
+        client: str | None = None,
+        day: str | None = None,
+        before: str | None = None,
+        limit: int = SESSIONS_PAGE,
+    ) -> dict[str, Any]:
+        """The newest work sessions (see sessions.py), and how much happened each day."""
+        if self._sessions is None:
+            self._sessions = Sessions(self._entries)
+        found, more = self._sessions.newest(
+            show=show if show in SHOW else "changes",
+            client=client,
+            day=day,
+            before=before,
+            limit=limit,
+        )
+        for session in found:
+            self._find_photos(session)
+        return {
+            "sessions": [session.as_dict() for session in found],
+            "next": found[-1].id if more else None,
+            "days": self._sessions.days(client),
+            "clients": sorted({e.get("client") for e in self._entries if e.get("client")}),
+            "keep_days": self.keep_days,
+        }
+
+    def _find_photos(self, session: Session) -> None:
+        """A few photos of the changes recorded before entries had a `sample`."""
+        if session.changed or session.photos_searched:
+            return
+        session.photos_searched = True
+        changes = [e for step in session.steps for e in step.entries if e.get("has_values")]
+        for entry in changes[:SAMPLE_PHOTOS]:
+            values = self._read_values(entry["id"]) or {}
+            photos = values.get("photos")
+            for photo in photos if isinstance(photos, list) else []:
+                if photo not in session.changed and len(session.changed) < SAMPLE_PHOTOS:
+                    session.changed.append(photo)
 
     def entry(self, entry_id: str) -> dict[str, Any] | None:
         """One entry with its parameters, photos and values, grouped for display."""
@@ -245,11 +297,15 @@ def job_entry(
         if notes:
             entry["outcome"] = notes
     if not mutating:
+        if command == "photos.preview" and photo_ids(params, {}, None):
+            entry["sample"] = photo_ids(params, {}, None)[:SAMPLE_PHOTOS]
         return entry, None
     limited = values.get("changes_limited")
     if isinstance(limited, int) and not isinstance(limited, bool) and limited > 0:
         entry["values_missing"] = limited  # photos past the plugin's limit
     ids = photo_ids(params, result, changes)
+    if ids:
+        entry["sample"] = ids[:SAMPLE_PHOTOS]
     kept = {"params": _small(params), "photos": ids[:MAX_PHOTOS], "changes": _capped(changes)}
     return entry, kept
 

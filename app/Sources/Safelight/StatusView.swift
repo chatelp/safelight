@@ -35,7 +35,7 @@ struct StatusView: View {
         .padding(16)
         .frame(width: 320)
         .onAppear {
-            if library.sample { recent = Array(library.history.entries.filter { $0.kind != "read" }.prefix(3)) }
+            if library.sample { recent = Array(library.history.changes.prefix(3)) }
         }
         .task {
             // While the popover is open: the counts from Lightroom, the last changes from History.

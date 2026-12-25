@@ -70,7 +70,8 @@ take its purple off to validate a photo, give it its yellow to edit it by hand, 
 the yellow off once it is done.
 
 The app's **History** page shows everything AI assistants did in your catalog over the
-last 90 days: each change with the values before and after, and who approved it.
+last 90 days, one card per work session: what it changed, with the values before and
+after and who approved it, and what it only looked at.
 
 ## How it works
 

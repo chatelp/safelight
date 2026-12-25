@@ -2,8 +2,9 @@ import AppKit
 import Observation
 import SafelightCore
 
-/// The History page: what AI clients did in the catalog, read from the hub, which keeps
-/// it on disk for 90 days. Works while Lightroom is closed. Refreshed with the window.
+/// The History page: what AI clients did in the catalog, as work sessions, read from the
+/// hub, which keeps it on disk for 90 days. Works while Lightroom is closed. Refreshed
+/// with the window.
 @MainActor
 @Observable
 final class HistoryModel {
@@ -14,13 +15,21 @@ final class HistoryModel {
     var client: String? {
         didSet { if client != oldValue { restart() } }
     }
-    private(set) var entries: [HistoryEntry] = []
+    /// The day shown ("2026-12-25"), nil for all of them.
+    var day: String? {
+        didSet { if day != oldValue { restart() } }
+    }
+    private(set) var sessions: [HistorySession] = []
+    private(set) var days: [HistoryDay] = []
     private(set) var clients: [String] = []
     private(set) var next: String?
     private(set) var keepDays = 90
     private(set) var loaded = false
+    /// The hub does not know work sessions: it runs an older version.
+    private(set) var hubTooOld = false
     private(set) var details: [String: HistoryDetail] = [:]
     private(set) var previews: [String: NSImage] = [:]
+    /// The sessions, steps and entries that are open.
     var expanded: Set<String> = []
 
     private let api = HubAPI()
@@ -28,6 +37,7 @@ final class HistoryModel {
     private let sample: Bool
     private let connected: @MainActor () -> Bool
     private var generation = 0
+    private var asked: Set<String> = []  // previews looked for, on disk or in Lightroom
 
     init(sample: Bool, connected: @escaping @MainActor () -> Bool) {
         self.sample = sample
@@ -35,14 +45,13 @@ final class HistoryModel {
         if sample { fillSample() }
     }
 
-    /// The entries whose title or client contain the search text.
-    func shown(_ search: String) -> [HistoryEntry] {
-        let query = search.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return entries }
-        return entries.filter {
-            $0.title.localizedCaseInsensitiveContains(query)
-                || HistoryText.client($0.client).localizedCaseInsensitiveContains(query)
-        }
+    func shown(_ search: String) -> [HistorySession] {
+        sessions.filter { $0.matches(search) }
+    }
+
+    /// The changes among the sessions read, newest first (the popover's sample).
+    var changes: [HistoryEntry] {
+        sessions.flatMap(\.steps).flatMap { $0.entries ?? [] }.filter { $0.kind != "read" }
     }
 
     /// An entry with more to show when opened: values, photos, an approval, an error.
@@ -52,41 +61,51 @@ final class HistoryModel {
 
     // MARK: Reading
 
-    /// Reads the newest entries again, keeping the older pages already shown.
+    /// Reads the newest sessions again, keeping the older pages already shown.
     func refresh() async {
         guard !sample else { return }
         let asked = generation
-        guard let page = try? await api.history(filter, client: client) else { return }
+        let page: HistorySessionsPage
+        do {
+            page = try await api.historySessions(filter, client: client, day: day)
+        } catch {
+            if asked == generation, error is DecodingError { hubTooOld = true }
+            return
+        }
         guard asked == generation else { return }  // the filter changed meanwhile
-        clients = page.clients
+        hubTooOld = false
+        if clients != page.clients { clients = page.clients }
+        if days != page.days { days = page.days }
         keepDays = page.keepDays ?? keepDays
         loaded = true
+        var fresh = page.sessions
         // Older pages read with Load More stay below the newest one.
-        if let last = page.entries.last, let index = entries.firstIndex(where: { $0.id == last.id }),
-           index + 1 < entries.count {
-            entries = page.entries + entries[(index + 1)...]
+        if let last = page.sessions.last, let index = sessions.firstIndex(where: { $0.id == last.id }),
+           index + 1 < sessions.count {
+            fresh += sessions[(index + 1)...]
         } else {
-            entries = page.entries
             next = page.next
         }
+        if fresh != sessions { sessions = fresh }
     }
 
     func loadMore() {
         guard let next, !sample else { return }
         let asked = generation
         Task {
-            guard let page = try? await api.history(filter, client: client, before: next),
+            guard let page = try? await api.historySessions(filter, client: client, day: day, before: next),
                   asked == generation, self.next == next
             else { return }
-            let known = Set(entries.map(\.id))
-            entries += page.entries.filter { !known.contains($0.id) }
+            let known = Set(sessions.map(\.id))
+            sessions += page.sessions.filter { !known.contains($0.id) }
             self.next = page.next
         }
     }
 
     private func restart() {
+        guard !sample else { return }
         generation += 1
-        entries = []
+        sessions = []
         next = nil
         loaded = false
         expanded = []
@@ -95,17 +114,15 @@ final class HistoryModel {
 
     // MARK: Opening an entry
 
-    func toggle(_ entry: HistoryEntry) {
-        if expanded.contains(entry.id) {
-            expanded.remove(entry.id)
-        } else {
-            expanded.insert(entry.id)
-            load(entry)
-        }
+    func isOpen(_ id: String) -> Bool { expanded.contains(id) }
+
+    func toggle(_ id: String) {
+        if expanded.remove(id) == nil { expanded.insert(id) }
     }
 
-    func binding(_ entry: HistoryEntry) -> Bool {
-        expanded.contains(entry.id)
+    func toggle(_ entry: HistoryEntry) {
+        toggle(entry.id)
+        if isOpen(entry.id) { load(entry) }
     }
 
     private func load(_ entry: HistoryEntry) {
@@ -122,21 +139,28 @@ final class HistoryModel {
 
     static let stripSize = 8
 
-    /// The first photos of an entry: the previews kept on disk, else asked from Lightroom.
     private func loadPreviews(_ detail: HistoryDetail) {
-        let ids = Array((detail.photosIds ?? []).prefix(Self.stripSize))
+        loadPreviews(detail.photosIds ?? [])
+    }
+
+    /// The first photos of a list: the previews kept on disk, else asked from Lightroom.
+    func loadPreviews(_ photos: [String]) {
         var missing: [String] = []
-        for uuid in ids where previews[uuid] == nil {
+        for uuid in photos.prefix(Self.stripSize) where previews[uuid] == nil && !asked.contains(uuid) {
             if let data = store.load(uuid), let image = NSImage(data: data) {
                 previews[uuid] = image
-            } else {
+            } else if connected() {
+                asked.insert(uuid)
                 missing.append(uuid)
             }
         }
-        guard !missing.isEmpty, connected(), !sample else { return }
+        guard !missing.isEmpty, !sample else { return }
         Task {
             for uuid in missing {
-                guard connected() else { return }
+                guard connected() else {
+                    asked.remove(uuid)  // asked again once Lightroom is back
+                    continue
+                }
                 if let response = try? await api.preview(uuid, size: LibraryModel.previewSize),
                    let data = response.result?.jpeg, let image = NSImage(data: data) {
                     store.save(data, for: uuid)
@@ -153,7 +177,7 @@ final class HistoryModel {
         func time(_ minutes: Double) -> String {
             ISO8601DateFormatter().string(from: now.addingTimeInterval(-minutes * 60))
         }
-        entries = [
+        let entries = [
             HistoryEntry(id: "s1", time: time(4), kind: "change", state: "succeeded", client: HubAPI.clientName,
                          command: "metadata.set", title: "Validated", photos: 3, hasValues: true),
             HistoryEntry(id: "s2", time: time(11), kind: "change", state: "succeeded", client: "claude-ai",
@@ -178,6 +202,55 @@ final class HistoryModel {
         ]
         clients = ["claude-ai", "claude-code", HubAPI.clientName]
         loaded = true
+        func step(_ index: Int, count: Int = 1, looks: Int = 0) -> HistorySession.Step {
+            let entry = entries[index]
+            return .init(id: entry.id, kind: entry.kind, start: entry.time, end: entry.time, count: count,
+                         looks: looks, entries: [entry])
+        }
+        func highlight(_ index: Int, count: Int = 1) -> HistorySession.Highlight {
+            let entry = entries[index]
+            return .init(kind: entry.kind, state: entry.state, title: entry.title, command: entry.command,
+                         count: count, photos: entry.photos)
+        }
+        let looks = [
+            HistoryLook(title: "Looked at a preview", command: "photos.preview", count: 312),
+            HistoryLook(title: "Read Develop settings", command: "develop.get", count: 24),
+            HistoryLook(title: "Searched the catalog", command: "photos.search", count: 3),
+        ]
+        let valid = (0..<8).map { "sample-valid-\($0)" }
+        func bars(_ looks: [Int], changes: Set<Int> = [], failed: Set<Int> = []) -> [HistoryCounts] {
+            looks.enumerated().map { index, count in
+                HistoryCounts(looks: count, changes: changes.contains(index) ? 1 : 0, failed: failed.contains(index) ? 1 : 0)
+            }
+        }
+        sessions = [
+            HistorySession(id: "w1", client: HubAPI.clientName, start: time(4), end: time(4),
+                           counts: .init(changes: 1), highlights: [highlight(0)],
+                           photosIds: Array(valid.prefix(3)), bars: bars([0], changes: [0]), steps: [step(0)]),
+            HistorySession(id: "w2", client: "claude-ai", start: time(62), end: time(2),
+                           counts: .init(looks: 339, changes: 2, declined: 1), looked: looks,
+                           highlights: [highlight(2), highlight(1), highlight(5)],
+                           photosIds: valid,
+                           bars: bars([2, 9, 14, 22, 18, 6, 0, 3, 12, 25, 31, 28, 24, 12, 8, 4, 9, 16, 22, 20, 14, 9, 11, 13, 7, 0, 0, 2, 4, 4],
+                                      changes: [25, 26]),
+                           steps: [step(1), step(2), .init(id: "look", kind: "look", start: time(58), end: time(13),
+                                                           count: 339, looked: looks, photosIds: Array(valid.prefix(6))), step(5)]),
+            HistorySession(id: "w3", client: "claude-code", start: time(38), end: time(34),
+                           counts: .init(looks: 6, failed: 1),
+                           looked: [HistoryLook(title: "Read photo details", command: "photos.get", count: 6)],
+                           highlights: [highlight(4)], bars: bars([3, 2, 1, 0], failed: [3]), steps: [step(4)]),
+            HistorySession(id: "w4", client: "claude-ai", start: time(60 * 24 + 9), end: time(60 * 24),
+                           counts: .init(looks: 88, changes: 1),
+                           looked: [HistoryLook(title: "Looked at a preview", command: "photos.preview", count: 88)],
+                           highlights: [highlight(6)], photosIds: (0..<5).map { "sample-\($0)" },
+                           bars: bars([12, 20, 18, 9, 11, 8, 6, 4, 0], changes: [8]), steps: [step(6)]),
+        ]
+        days = (0..<60).compactMap { back in
+            guard back % 7 < 4, back % 5 != 2 else { return nil }
+            let date = Calendar.current.date(byAdding: .day, value: -back, to: now) ?? now
+            return HistoryDay(date: HistoryDay.key(date), counts: .init(
+                looks: (back * 137) % 900 + 3, changes: back % 3 == 1 ? 0 : (back * 7) % 23 + 1, failed: back % 11 == 0 ? 1 : 0))
+        }
         func value(_ key: String, _ label: String, _ before: String, _ after: String) -> HistoryDetail.Value {
             .init(key: key, label: label, before: before, after: after)
         }
@@ -203,7 +276,7 @@ final class HistoryModel {
             ]),
             "s7": .init(id: "s7", photosIds: [], groups: []),
         ]
-        expanded = ["s3"]
+        expanded = ["w2", "s3"]
         let samples = ["sample-0", "sample-1", "sample-2", "sample-3", "sample-4"]
             + (0..<8).map { "sample-valid-\($0)" }
         for (index, uuid) in samples.enumerated() {

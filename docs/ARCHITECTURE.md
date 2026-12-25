@@ -146,6 +146,7 @@ through the hub, and the app answers by approval id, never with the token.
 | `GET`/`PUT /v1/settings` | app, CLI, relays | the user's settings (see Hub) |
 | `GET`/`POST /v1/review` | relays, app | photos to check: list, add (`add`), mark done (`done`) |
 | `GET /v1/history?show=&client=&before=` | app | History, newest first (`show`: `changes`, `all`, `failed`; `before`: the last id of the previous page) |
+| `GET /v1/history/sessions?show=&client=&day=&before=` | app | History as work sessions, newest first, with how much happened each day (`src/safelight/sessions.py`) |
 | `GET /v1/history/{id}` | app | one History entry with its photos and values, grouped |
 | `GET /v1/changes/{photo id}` | app | what Safelight changed on a photo since the user last checked it: kinds, values before and after, AI clients, whether Revert can put it back |
 | `GET /v1/approvals/{id}?wait_s=`, `POST /v1/approvals/{id}` | relays, app | wait for the user's answer; answer (`approved`, `declined`, or `withdrawn` by the relay) |
