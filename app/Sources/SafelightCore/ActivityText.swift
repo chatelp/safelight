@@ -45,6 +45,7 @@ public enum ActivityText {
     /// MCP clients introduce themselves with technical names; show the product name.
     static let clientNames: [String: String] = [
         "claude-ai": "Claude Desktop",
+        "local-agent-mode-safelight": "Claude Cowork",
         "safelight": "Safelight",
         "claude-code": "Claude Code",
         "cursor-vscode": "Cursor",

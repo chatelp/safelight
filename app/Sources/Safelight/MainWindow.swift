@@ -27,6 +27,10 @@ struct MainWindow: View {
                 Inspector(library: library)
                     .inspectorColumnWidth(min: 240, ideal: 270, max: 380)
             }
+            // macOS draws the toolbar's background 3 points over the sidebar and its line,
+            // so the toolbar gets its own, as wide as this column.
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .overlay { ToolbarBackground() }
             .toolbar {
                 if library.page == .history {
                     ToolbarItemGroup(placement: .principal) {
@@ -53,7 +57,7 @@ struct MainWindow: View {
         .onAppear {
             library.windowAppeared()
             app.mainWindowOpen = true
-            if library.sample { printWindowNumber() }
+            if library.sample || CommandLine.arguments.contains("--save-window") { printWindowNumber() }
         }
         .onDisappear {
             library.windowDisappeared()
@@ -89,8 +93,22 @@ struct MainWindow: View {
             if let window = NSApp.windows.first(where: { $0.isVisible && $0.styleMask.contains(.titled) }) {
                 print(window.windowNumber)
                 fflush(stdout)
+                save(window)
             }
         }
+    }
+
+    /// `--save-window <file.png>`: the window draws itself, without the screen recording
+    /// permission, then the app quits.
+    private func save(_ window: NSWindow) {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "--save-window"), index + 1 < arguments.count,
+              let view = window.contentView?.superview ?? window.contentView,
+              let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        else { return }
+        view.cacheDisplay(in: view.bounds, to: image)
+        try? image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: arguments[index + 1]))
+        NSApp.terminate(nil)
     }
 
     private var inspectorShown: Binding<Bool> {
@@ -133,6 +151,21 @@ struct MainWindow: View {
         } else {
             Color.clear
         }
+    }
+}
+
+/// Fills the toolbar's height above a view, with the line under it.
+private struct ToolbarBackground: View {
+    var body: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                Color(nsColor: .windowBackgroundColor).frame(height: proxy.safeAreaInsets.top)
+                Divider()
+            }
+            .offset(y: -proxy.safeAreaInsets.top)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -195,7 +228,7 @@ private struct StatusFooter: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) { VStack { Divider() } }  // a bare one is vertical here
         .help(help)
         .accessibilityElement(children: .combine)
     }

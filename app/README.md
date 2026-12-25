@@ -46,7 +46,10 @@ build/Safelight.app/Contents/MacOS/Safelight --sample-window
 ```
 
 It opens the window on sample photos and prints its window number, for
-`screencapture -l <number>` (which needs the screen recording permission).
+`screencapture -l <number>` (which needs the screen recording permission). Add
+`--history` to open it on the History page, and `--save-window <file.png>` to have the
+window draw itself to a file and quit, without that permission. Both also work without
+`--sample-window`.
 
 ## What it does
 
@@ -76,8 +79,12 @@ It opens the window on sample photos and prints its window number, for
   every 5 seconds while the window is open.
 - **History** (in the main window's sidebar): what AI clients did in the catalog, kept
   90 days by the hub, also while Lightroom is closed. Changes, Everything (reads too) or
-  Failed, for all AI clients or one. A row opens to show the approval, the values before
-  and after (photos that changed the same way share a row) and the first photos.
+  Failed, for all AI clients or one. A strip shows how much happened each day (a click
+  keeps that day). Below, one card per work session: what one AI client did without a
+  pause of 20 minutes, its changes first, what it looked at in one line, a few photos. A
+  card opens on its steps in time order, and a change on its approval, the values before
+  and after (photos that changed the same way share a row) and the first photos. Amber
+  means changed, grey only looked at, red failed.
 - **Connection** (in the main window's sidebar, or a click on its status line): AI
   clients → Safelight → Lightroom Classic, one card each; the card that breaks the chain
   turns red with its fix. It registers Safelight with Claude Desktop, Claude Code, Cursor

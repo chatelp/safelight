@@ -32,7 +32,10 @@ struct SafelightApp: App {
         let first = !sample && !UserDefaults.standard.bool(forKey: "launchedBefore")
         if !sample { UserDefaults.standard.set(true, forKey: "launchedBefore") }
         if first { library.page = .connection }
-        WindowOpener.shared.opensAtLaunch = sample || first || model.presence == .dock
+        // `--history` opens the window on History, with sample data or a hub's own.
+        let history = arguments.contains("--history")
+        if history { library.page = .history }
+        WindowOpener.shared.opensAtLaunch = sample || first || history || model.presence == .dock
         DispatchQueue.main.async { model.applyPresence() }
     }
 

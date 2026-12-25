@@ -1360,6 +1360,21 @@ def build_app(
         )
         return JSONResponse(page)
 
+    async def history_sessions(request: Request) -> Response:
+        query = request.query_params
+        try:
+            limit = max(1, min(int(query.get("limit", history.SESSIONS_PAGE)), 100))
+        except ValueError:
+            limit = history.SESSIONS_PAGE
+        page = hub.history.sessions(
+            show=query.get("show", "changes"),
+            client=query.get("client") or None,
+            day=query.get("day") or None,
+            before=query.get("before") or None,
+            limit=limit,
+        )
+        return JSONResponse(page)
+
     async def history_entry(request: Request) -> Response:
         entry = hub.history.entry(request.path_params["entry_id"])
         if entry is None:
@@ -1417,6 +1432,7 @@ def build_app(
             Route("/v1/jobs/{job_id}/cancel", guard(cancel_job), methods=["POST"]),
             Route("/v1/activity", guard(activity), methods=["GET"]),
             Route("/v1/history", guard(history_page), methods=["GET"]),
+            Route("/v1/history/sessions", guard(history_sessions), methods=["GET"]),
             Route("/v1/history/{entry_id}", guard(history_entry), methods=["GET"]),
             Route("/v1/changes/{photo_id}", guard(photo_changes), methods=["GET"]),
             Route("/v1/settings", guard(settings), methods=["GET", "PUT"]),

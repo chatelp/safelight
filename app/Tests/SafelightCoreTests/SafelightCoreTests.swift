@@ -365,3 +365,47 @@ private func temporaryHome() throws -> URL {
     )
     #expect(kept.kept?["A"] == ["Tint", "Temperature"])
 }
+
+// MARK: History as work sessions
+
+@Test func readsAPageOfSessions() throws {
+    let page = try decode(HistorySessionsPage.self, #"""
+        {"sessions": [{"id": "2026-12-25-1", "client": "claude-ai", "start": "2026-12-25T13:53:00+01:00",
+          "end": "2026-12-25T14:08:00+01:00", "looks": 389, "changes": 1, "failed": 0, "declined": 0,
+          "looked": [{"title": "Looked at a preview", "command": "photos.preview", "count": 389}],
+          "highlights": [{"kind": "change", "state": "succeeded", "title": "Exported photos", "command": "export.photos", "count": 1, "photos": 8}],
+          "highlights_more": 0, "photos_ids": ["A"], "bars": [{"looks": 389, "changes": 1, "failed": 0, "declined": 0}],
+          "steps": [{"id": "2026-12-25-2", "kind": "change", "start": "2026-12-25T14:08:00+01:00", "end": "2026-12-25T14:08:00+01:00",
+                     "count": 1, "looks": 0, "entries": [{"id": "2026-12-25-2", "time": "2026-12-25T14:08:00+01:00", "kind": "change",
+                     "state": "succeeded", "client": "claude-ai", "command": "export.photos", "title": "Exported photos", "photos": 8, "has_values": true}]}],
+          "steps_more": 0}],
+         "next": null, "days": [{"date": "2026-12-25", "looks": 389, "changes": 1, "failed": 0, "declined": 0}],
+         "clients": ["claude-ai"], "keep_days": 90}
+        """#)
+    let session = try #require(page.sessions.first)
+    #expect(session.photosIds == ["A"] && session.steps[0].entries?[0].hasValues == true)
+    #expect(HistoryText.duration(session.startDate, session.endDate) == "15 min")
+    #expect(session.matches("export") && session.matches("claude desktop") && !session.matches("keyword"))
+}
+
+@Test func looksInPlainWords() {
+    let preview = HistoryLook(title: "Looked at a preview", command: "photos.preview", count: 1947)
+    let search = HistoryLook(title: "Searched the catalog", command: "photos.search", count: 2)
+    let read = HistoryLook(title: "Read photo details", command: "photos.get", count: 1)
+    #expect(HistoryText.looked([preview]) == "Looked at 1,947 previews")
+    #expect(HistoryText.looked([preview, search, read])
+        == "Looked at 1,947 previews, searched the catalog 2 times and read photo details")
+    #expect(HistoryText.looked([preview, search, read, read]) == "Looked at 1,947 previews, searched the catalog 2 times and 2 more reads")
+    #expect(HistoryText.amount(photos: 1, count: 1) == "1 photo" && HistoryText.amount(photos: 9, count: 3) == "3 times")
+    #expect(HistoryText.counts(.init(looks: 1947, changes: 1, failed: 2)) == "1 change, 1,947 looks, 2 failed")
+}
+
+@Test func theStripOfDaysHasEveryDay() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "Europe/Paris"))
+    let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 1)))
+    let known = HistoryDay(date: "2026-12-23", counts: .init(changes: 4))
+    let days = HistoryDay.calendar([known], last: 4, now: now, calendar: calendar)
+    #expect(days.map(\.date) == ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"])
+    #expect(days[1].counts.changes == 4 && days[3].counts.total == 0)
+}
