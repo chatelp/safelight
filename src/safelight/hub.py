@@ -50,6 +50,7 @@ from .protocol import (
     CONNECTED_GRACE_S,
     DEFAULT_WAIT_S,
     DELIVERY_TIMEOUT_S,
+    DROPPED_GRACE_S,
     JOB_RETENTION_S,
     MAX_POLL_WAIT_S,
     MAX_RETAINED_JOBS,
@@ -910,6 +911,27 @@ class Hub:
             self._active_polls -= 1
             self._last_poll_end = time.monotonic()
 
+    async def poll_while(
+        self, info: dict[str, Any], wait_s: float, gone: Awaitable[Any]
+    ) -> dict[str, Any] | None:
+        """`poll`, given up (None) as soon as `gone` ends: the plugin closed the connection.
+        Lightroom quit, or the plugin is reloading and comes back within seconds."""
+        poll = asyncio.ensure_future(self.poll(info, wait_s))
+        left = asyncio.ensure_future(gone)
+        try:
+            await asyncio.wait({poll, left}, return_when=asyncio.FIRST_COMPLETED)
+            if poll.done():
+                return poll.result()
+            poll.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await poll
+            early = max(0.0, self.connected_grace_s - DROPPED_GRACE_S)
+            self._last_poll_end = time.monotonic() - early
+            return None
+        finally:
+            poll.cancel()
+            left.cancel()
+
     def report_progress(self, message: dict[str, Any]) -> dict[str, Any]:
         job = self._jobs.get(str(message.get("id")))
         if job is None or job.finished:
@@ -1353,7 +1375,13 @@ def build_app(
                 409,
             )
         wait = _to_float(body.get("wait_s"))
-        return JSONResponse(await hub.poll(body, MAX_POLL_WAIT_S if wait is None else wait))
+
+        async def gone() -> None:
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+
+        answer = await hub.poll_while(body, MAX_POLL_WAIT_S if wait is None else wait, gone())
+        return JSONResponse(answer or {"commands": []})  # nobody reads it when it left
 
     async def plugin_progress(request: Request) -> Response:
         return JSONResponse(hub.report_progress(await read_json(request)))

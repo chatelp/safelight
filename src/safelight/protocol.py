@@ -19,6 +19,8 @@ APP_SEEN_S = 5.0  # the app polls every 1.5 s; older than this, it is closed
 MAX_POLL_WAIT_S = 25.0
 # The plugin counts as connected if it polled within this many seconds after a poll ended.
 CONNECTED_GRACE_S = 10.0
+# The same after the plugin closed its connection: it reloads, or Lightroom quit.
+DROPPED_GRACE_S = 6.0
 
 # How long an RPC waits for a result before answering "still running" with a job id.
 DEFAULT_WAIT_S = 30.0
