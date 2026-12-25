@@ -208,6 +208,7 @@ def test_settings_validation_and_persistence(tmp_path):
         "read_only": True,
         "change_label": "none",
         "snapshots": False,
+        "open_lightroom": False,
         "lens_names": lens,
         "by_hand_label": "red",
         "validated_label": "green",
@@ -237,6 +238,7 @@ def test_settings_validation_and_persistence(tmp_path):
         {"collections": {"to_check": "x" * 61}},
         {"collections": {"by_hand": "À vérifier"}},  # two collections, one name
         {"snapshots": 1},
+        {"open_lightroom": "on"},
         {"lens_names": [{"lightroom": "A"}]},
         {"lens_names": [{"lightroom": "A", "real": "B"}, {"lightroom": "A", "real": "C"}]},
         {"lens_names": [{"lightroom": "", "real": "B"}]},
@@ -439,6 +441,92 @@ def test_app_is_opened_only_for_the_real_home(tmp_path, monkeypatch):
     assert not HubClient(tmp_path / "other")._app_allowed()
     monkeypatch.setenv("SAFELIGHT_OPEN_APP", "0")
     assert not HubClient(tmp_path)._app_allowed()
+
+
+class _FakeLightroom(HubClient):
+    """HubClient with a simulated hub and Lightroom; `connects_after` counts statuses."""
+
+    def __init__(self, *, running=False, installed=True, connects_after=None, **settings):
+        super().__init__(opens_lightroom=True)
+        self.running = running
+        self.installed = installed
+        self.connects_after = connects_after
+        self.settings_now = {"open_lightroom": True, "read_only": False, **settings}
+        self.opened = 0
+        self.statuses = 0
+        self.sent = []
+
+    def _real_home(self):
+        return True
+
+    def _lightroom_running(self):
+        return self.running
+
+    def _open_lightroom(self):
+        self.opened += 1
+        self.running = self.installed
+        return self.installed
+
+    async def status(self, **_):
+        self.statuses += 1
+        up = self.connects_after is not None and self.statuses > self.connects_after
+        return {"plugin": {"connected": up}, "settings": self.settings_now}
+
+    async def _call_hub(self, method, path, body=None, timeout=5.0, client=None):
+        self.sent.append(body["command"])
+        return {"state": "succeeded"}
+
+
+@pytest.fixture
+def short_waits(monkeypatch):
+    monkeypatch.setattr("safelight.hub_client.LIGHTROOM_WAIT_S", 1.2)
+    monkeypatch.setattr("safelight.hub_client.LIGHTROOM_RECONNECT_S", 0.1)
+
+
+async def test_relay_opens_lightroom_and_waits_for_the_plugin(short_waits):
+    client = _FakeLightroom(connects_after=2)
+    assert (await client.run("photos.search"))["state"] == "succeeded"
+    assert client.opened == 1 and client.sent == ["photos.search"]
+    await client.run("photos.search")  # connected: nothing to open
+    assert client.opened == 1
+
+
+async def test_relay_says_when_lightroom_is_still_starting(short_waits):
+    client = _FakeLightroom()
+    for _ in range(2):  # the second call finds it running, opened by the first
+        reply = await client.run("photos.search")
+        assert reply["error"]["code"] == ErrorCode.LIGHTROOM_NOT_CONNECTED
+        assert "still starting" in reply["error"]["message"]
+    assert client.opened == 1 and client.sent == []
+
+
+async def test_relay_says_when_lightroom_is_open_without_the_plugin(short_waits):
+    client = _FakeLightroom(running=True)
+    reply = await client.run("photos.search")
+    assert "plugin is not connected" in reply["error"]["message"]
+    assert client.opened == 0 and client.sent == []
+
+
+@pytest.mark.parametrize(
+    ("command", "options"),
+    [
+        ("photos.search", {"open_lightroom": False}),
+        ("metadata.set", {"read_only": True}),
+        ("photos.search", {"installed": False}),
+    ],
+)
+async def test_the_hub_answers_when_lightroom_is_not_to_open(short_waits, command, options):
+    client = _FakeLightroom(**options)
+    await client.run(command)
+    assert client.sent == [command]
+    assert client.opened == (0 if options.get("installed", True) else 1)
+
+
+async def test_only_the_relay_opens_lightroom(tmp_path, monkeypatch):
+    monkeypatch.setattr("safelight.hub_client.sys.platform", "darwin")
+    monkeypatch.setattr("safelight.hub_client.default_home", lambda: tmp_path)
+    assert not HubClient(tmp_path).opens_lightroom
+    assert HubClient(tmp_path)._real_home() and not HubClient(tmp_path / "other")._real_home()
 
 
 async def test_status_says_who_started_the_hub(safelight_home):

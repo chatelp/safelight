@@ -92,7 +92,9 @@ Cursor, Codex ──┘                (on your Mac only)        ▲
   the assistant (through MCP, the standard way assistants use tools) and passes each
   call to the hub.
 - The **hub** runs on your Mac independently of Lightroom, so the AI never fails because
-  Lightroom is closed: open, close or restart Lightroom whenever you like. It applies the
+  Lightroom is closed: open, close or restart Lightroom whenever you like. When an
+  assistant needs Lightroom and it is closed, Safelight opens it (you can turn this off
+  in Settings, AI Access). The hub applies the
   safety rules above. Several AI assistants can share it at once.
 - The **Lightroom plugin** connects to the hub whenever Lightroom Classic is open and
   runs every command through the Lightroom SDK.

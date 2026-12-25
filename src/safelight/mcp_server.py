@@ -148,7 +148,8 @@ INSTRUCTIONS = """\
 Safelight lets you work in the user's Adobe Lightroom Classic catalog.
 
 Start with safelight_status: it never fails, says whether Lightroom is connected, and
-gives the active photo and the selection size.
+gives the active photo and the selection size. When Lightroom is closed, Safelight opens
+it as soon as another tool needs it (unless the user turned that off).
 
 Photos are identified by id (the `uuid` field of every photo description). Tools that
 work on photos take `photo_ids`, or act on the photos selected in Lightroom (scope
@@ -504,7 +505,10 @@ async def collect_status(client: HubClient, client_name: str | None = None) -> S
             **common,
             lightroom=LightroomStatus(
                 available=False,
-                detail="Lightroom Classic is not connected. Ask the user to open Lightroom "
+                detail="Lightroom Classic is not connected. Go on: Safelight opens it when a "
+                "tool needs it, which can take a minute."
+                if client.opens_lightroom and settings.get("open_lightroom")
+                else "Lightroom Classic is not connected. Ask the user to open Lightroom "
                 "Classic with the Safelight plugin enabled; it connects automatically.",
             ),
         )
@@ -641,7 +645,7 @@ async def fetch_previews(
 
 
 def build_server(client: HubClient | None = None) -> MCPServer:
-    hub_client = client or HubClient(client_name="mcp-client")
+    hub_client = client or HubClient(client_name="mcp-client", opens_lightroom=True)
     runner = Runner(hub_client)
     server = MCPServer(
         name="safelight",
